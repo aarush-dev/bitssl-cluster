@@ -58,12 +58,9 @@ def spark(v, n=24):
 
 
 def queue_alive():
-    try:
-        with open(RUNS + "/run.pid") as f:
-            os.kill(int(f.read()), 0)
-        return True
-    except (OSError, ValueError):
-        return False
+    """The machine the queue runs on, or None: run.py writes the time every 15 s."""
+    a = load(RUNS + "/alive.json")
+    return a["host"] if a and time.time() - a["t"] < 120 else None
 
 
 def scores(j, L):
@@ -83,7 +80,7 @@ def scores(j, L):
 
 def frame():
     now, out, alive = time.time(), [], queue_alive()
-    out.append(c(" BitDINO contrastive runs ", 7) + "  " + time.strftime("%d %b %H:%M:%S") + "   queue: " + (c("running", 32) if alive else c("not running  (bash start.sh)", 31)))
+    out.append(c(" BitDINO contrastive runs ", 7) + "  " + time.strftime("%d %b %H:%M:%S") + "   queue: " + (c("running on " + alive, 32) if alive else c("not running", 31)))
     out.append("")
     table = []
     for j, name in JOBS:

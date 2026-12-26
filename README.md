@@ -1,6 +1,6 @@
 # BitDINO: contrastive and DINOv3 runs for an offline GPU machine
 
-One set of weights trained as a full-precision and a ternary ViT-S/8 on ImageNet-100 at 64 px. Works with one GPU or several (one run per GPU), needs no internet, no root, no Slurm and no `nvidia-smi`.
+One set of weights trained as a full-precision and a ternary ViT-S/8 on ImageNet-100 at 64 px. Works with one GPU or several (one run per GPU), needs no internet, no root and no `nvidia-smi`; also runs under Slurm.
 
 **Status:** the scripts, and the contrastive loss for runs B, C and D, have not been run yet. Run `bash check.sh --bench` before the long run.
 
@@ -29,6 +29,18 @@ Copy the whole folder to the GPU machine. If that machine already has PyTorch 2.
 bash install.sh               # once; also checks that PyTorch sees the GPU
 bash check.sh --bench         # times real steps, estimates the hours
 bash start.sh                 # starts in the background, survives logout
+```
+
+### On a Slurm cluster
+
+Run everything on the login node; `slurm.sh` asks for the GPUs. Don't use `start.sh` there.
+
+```bash
+bash fetch.sh && bash install.sh
+bash slurm.sh test            # one GPU, about 20 min: does it work, how long will it take
+bash slurm.sh start 4         # 4 GPUs, everything; continues by itself past the 12-hour limit
+bash slurm.sh status
+bash slurm.sh stop
 ```
 
 ## 3. Watch and control

@@ -9,4 +9,7 @@ if [ -z "${BITSSL_PYTHON:-}" ]; then
   [ -x env/python/bin/python3 ] || tar -xzf bundle/python.tar.gz -C env
   env/python/bin/python3 -m pip install --no-index --find-links bundle/wheels -r requirements.txt
 fi
-bash check.sh
+if ls /dev/nvidia[0-9]* >/dev/null 2>&1; then bash check.sh; else
+  . ./env.sh; "$PY" -c "import torch, numpy; print('Installed: PyTorch', torch.__version__)"
+  echo "No GPU on this machine (a login node?). With Slurm, next: bash slurm.sh test"
+fi

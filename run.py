@@ -129,6 +129,15 @@ def take(tasks):
     return None
 
 
+def heartbeat():
+    """For dash.py, which may run on another machine (a login node)."""
+    while True:
+        with open(f"{RUNS}/alive.tmp", "w") as f:
+            json.dump(dict(t=time.time(), host=os.uname().nodename), f)
+        os.replace(f"{RUNS}/alive.tmp", f"{RUNS}/alive.json")
+        time.sleep(15)
+
+
 def worker(gpu, name, gib, tasks, fails):
     while True:
         t = take(tasks)
@@ -165,8 +174,9 @@ if __name__ == "__main__":
     tasks, g = PHASES[phase], gpus()
     os.makedirs(RUNS, exist_ok=True)
     say(f"phase {phase}, {len(g)} GPU(s): " + ", ".join(f"{i} = {n}, {m:.0f} GiB" for i, n, m in g))
+    threading.Thread(target=heartbeat, daemon=True).start()
     th = [threading.Thread(target=worker, args=(*x, tasks, fails)) for fails in [{}] for x in g]
     [t.start() for t in th]
     [t.join() for t in th]
-    say("QUEUE DONE" + (f", gave up on: {', '.join(sorted(given_up))}" if given_up else ""))
+    say("QUEUE DONE" if all(done(j, s) for j, s in tasks) else "QUEUE ENDED" + (f", gave up on: {', '.join(sorted(given_up))}" if given_up else ""))
     sys.exit(bool(given_up))
