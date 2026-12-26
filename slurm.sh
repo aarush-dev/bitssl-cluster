@@ -1,5 +1,7 @@
 #!/bin/bash
 # Everything goes through this script. Run it on the login node; it asks Slurm for the GPUs. You never call sbatch or srun yourself.
+#   bash slurm.sh all [GPUs]          EVERYTHING in order: setup, gpu, test, start, watch. Stops at the first problem; run it again to
+#                                     continue, finished steps are skipped. Default: 4 GPUs
 #   bash slurm.sh setup               download and install (login node, needs internet, about 13 GB, safe to repeat)
 #   bash slurm.sh gpu                 can a job use a GPU? (seconds)
 #   bash slurm.sh test                job: real training steps on one GPU, estimates the hours (about 20 min)
@@ -24,7 +26,27 @@ ready() {
   . ./env.sh
   [ -f bundle/data/train_x80.npy ] && [ -f bundle/init/v3-ternary-alone/ckpt.pt ] || { echo "Downloads are incomplete. Run: bash slurm.sh setup"; exit 1; }
 }
+step() { echo; echo "=== [$1 of 5] $2   ($(date +%H:%M:%S))"; }
+fail() { echo; echo "=== STOPPED at step $1. Fix it (or send the lines above), then run the same command again."; exit 1; }
 case "${1:-}" in
+  all)
+    step 1 "Download and install (10-15 min the first time)"
+    bash setup.sh || fail "1, setup"
+    step 2 "Can a job use a GPU? (waits for a free one)"
+    bash slurm.sh gpu || fail "2, GPU check"
+    step 3 "Real training steps on one GPU (about 20 min, once it has a GPU)"
+    if grep -q "TEST PASSED" runs/test.log 2>/dev/null; then echo "Passed before, skipped."; else
+      . ./env.sh; : > runs/test.log
+      tail -n +1 -f runs/test.log & T=$!
+      trap 'kill $T 2>/dev/null' EXIT
+      submit bitssl-test 1 01:00:00 test.log bench --wait; RC=$?
+      sleep 3; kill $T; wait $T 2>/dev/null
+      [ $RC = 0 ] && grep -q "TEST PASSED" runs/test.log || fail "3, test"
+    fi
+    step 4 "Start training on ${2:-4} GPU(s)"
+    if [ -n "$(squeue -h -u "$USER" -n $NAME)" ]; then echo "Already queued or running."; else bash slurm.sh start "${2:-4}" || fail "4, start"; fi
+    step 5 "Live dashboard. You can press Ctrl+C or log out now, training goes on. Come back with: bash slurm.sh watch"
+    sleep 6; exec python3 dash.py ;;
   setup) exec bash setup.sh ;;
   gpu)   exec srun -p "$PART" $SLURM_ARGS -J bitssl-gpu --gres=gpu:1 --cpus-per-task=2 --mem=8G --time=00:05:00 python3 gpu_test.py ;;
   test)
@@ -45,5 +67,5 @@ case "${1:-}" in
           [ -f "$F" ] || { echo "No log yet."; exit 1; }; echo "== $F"; exec tail -n 40 -f "$F" ;;
   stop)   scancel -u "$USER" -n $NAME,bitssl-test; echo "Stopped. Continue with: bash slurm.sh start" ;;
   pack)   F="results_$(date +%Y%m%d_%H%M).tar.gz"; tar -czf "$F" --exclude='*.pt' --exclude='*.part' --exclude=lock runs && ls -lh "$F" ;;
-  *) sed -n '2,16p' "$0" ;;
+  *) sed -n '2,18p' "$0" ;;
 esac

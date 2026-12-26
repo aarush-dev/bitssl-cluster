@@ -4,7 +4,15 @@ One set of weights trained as a full-precision and a ternary ViT-S/8 on ImageNet
 
 **Status:** the queue was only tried with fake training. `bash slurm.sh test` is the first real run of the contrastive baselines, so don't skip it.
 
-## From scratch
+## One command
+
+```bash
+git clone https://github.com/aarush-dev/bitssl-cluster.git && cd bitssl-cluster && bash slurm.sh all 4
+```
+
+It sets up, checks a GPU, tests, starts training on 4 GPUs and opens the dashboard. It stops at the first problem; run `bash slurm.sh all 4` again to continue.
+
+## Or step by step
 
 ```bash
 git clone https://github.com/aarush-dev/bitssl-cluster.git && cd bitssl-cluster
