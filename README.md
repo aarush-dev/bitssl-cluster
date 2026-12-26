@@ -36,7 +36,7 @@ bash start.sh                 # starts in the background, survives logout
 Run everything on the login node; `slurm.sh` asks for the GPUs. Don't use `start.sh` there.
 
 ```bash
-bash fetch.sh && bash install.sh
+bash fetch.sh && bash install.sh     # on the login node, not with sbatch: it needs internet
 bash slurm.sh test            # one GPU, about 20 min: does it work, how long will it take
 bash slurm.sh start 4         # 4 GPUs, everything; continues by itself past the 12-hour limit
 bash slurm.sh status

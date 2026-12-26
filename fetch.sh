@@ -4,7 +4,7 @@
 #   bash fetch.sh            everything
 #   bash fetch.sh --no-env   data and checkpoints only (the offline machine already has PyTorch)
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "${SLURM_SUBMIT_DIR:-$(dirname "$0")}"   # under sbatch, $0 is a copy in a system folder
 HF1=https://huggingface.co/aarush22/cvpr-aarush/resolve/90fc58caf3bfcd604fe2c4897d7766473a560f84
 HF2=https://huggingface.co/aarush22/cvpr-aarush-2/resolve/6e12cfc8675e0de0fd7525295e38b23c1cba018e
 PYF=cpython-3.11.18+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
@@ -34,6 +34,11 @@ init v3-ternary-alone $HF2/bitssl/dinov3/t-ep20 542558aee3927bd4f0872851da0a767e
 if [ "${1:-}" != --no-env ]; then
   get "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/${PYF/+/%2B}" "bundle/python.tar.gz" 5f30d27b1b62ad31d6a229d8da25a8d331fecde5ee64f8aef0ed53be0dadd0a3
   P=(); for t in manylinux_2_28 manylinux_2_27 manylinux_2_26 manylinux_2_24 manylinux_2_17 manylinux2014 manylinux_2_12 manylinux2010 manylinux_2_5 manylinux1 linux; do P+=(--platform ${t}_x86_64); done
-  python3 -m pip download -d bundle/wheels --python-version 3.11 --implementation cp --only-binary=:all: "${P[@]}" --extra-index-url https://download.pytorch.org/whl/cu128 -r requirements.txt
+  PIP=python3
+  if [ "$(uname -sm)" = "Linux x86_64" ]; then   # the downloaded Python: a system pip can be too old for --platform lists
+    mkdir -p env; [ -x env/python/bin/python3 ] || tar -xzf bundle/python.tar.gz -C env
+    PIP=env/python/bin/python3
+  fi
+  "$PIP" -m pip download -d bundle/wheels --python-version 3.11 --implementation cp --only-binary=:all: "${P[@]}" --extra-index-url https://download.pytorch.org/whl/cu128 -r requirements.txt
 fi
-echo; echo "Done: $(du -sh bundle | cut -f1) in bundle/. Copy this whole folder to the offline machine, then: bash install.sh"
+echo; echo "DONE: $(du -sh bundle | cut -f1) in bundle/. Copy this whole folder to the offline machine, then: bash install.sh"
