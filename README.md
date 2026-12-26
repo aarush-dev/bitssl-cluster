@@ -1,59 +1,24 @@
-# BitDINO: contrastive and DINOv3 runs for an offline GPU machine
+# BitDINO: contrastive and DINOv3 runs on a Slurm cluster
 
-One set of weights trained as a full-precision and a ternary ViT-S/8 on ImageNet-100 at 64 px. Works with one GPU or several (one run per GPU), needs no internet, no root and no `nvidia-smi`; also runs under Slurm.
+One set of weights trained as a full-precision and a ternary ViT-S/8 on ImageNet-100 at 64 px. Everything goes through `slurm.sh`, run on the login node. The GPU machines need no internet and no `nvidia-smi`.
 
-**Status:** the scripts, and the contrastive loss for runs B, C and D, have not been run yet. Run `bash check.sh --bench` before the long run.
+**Status:** the queue was only tried with fake training. `bash slurm.sh test` is the first real run of the contrastive baselines, so don't skip it.
 
-## 0. Does the GPU work at all?
-
-One file, needs only `python3` (no PyTorch, no `nvidia-smi`, nothing to install):
-
-```bash
-curl -sL https://raw.githubusercontent.com/aarush-dev/bitssl-cluster/main/gpu_test.py | python3 -
-```
-
-Without internet, copy `gpu_test.py` over and run `python3 gpu_test.py`.
-
-## 1. On a machine with internet
+## From scratch
 
 ```bash
 git clone https://github.com/aarush-dev/bitssl-cluster.git && cd bitssl-cluster
-bash fetch.sh                 # about 10 GB: Python, PyTorch, data, checkpoints
+bash slurm.sh setup           # download and install, about 13 GB
+bash slurm.sh gpu             # can a job use a GPU?
+bash slurm.sh test            # job: real steps on one GPU, about 20 min
+bash slurm.sh log             # follow it, wait for TEST PASSED
+bash slurm.sh start 4         # the training, on 4 GPUs
+bash slurm.sh watch           # live dashboard
 ```
 
-Copy the whole folder to the GPU machine. If that machine already has PyTorch 2.5 or newer, use `bash fetch.sh --no-env` here and `export BITSSL_PYTHON=/path/to/python` there.
+`bash slurm.sh` alone lists every command. Jobs past the 12-hour limit continue by themselves. With one GPU: `bash slurm.sh start 1`.
 
-## 2. On the GPU machine
-
-```bash
-bash install.sh               # once; also checks that PyTorch sees the GPU
-bash check.sh --bench         # times real steps, estimates the hours
-bash start.sh                 # starts in the background, survives logout
-```
-
-### On a Slurm cluster
-
-Run everything on the login node; `slurm.sh` asks for the GPUs. Don't use `start.sh` there.
-
-```bash
-bash fetch.sh && bash install.sh     # on the login node, not with sbatch: it needs internet
-bash slurm.sh test            # one GPU, about 20 min: does it work, how long will it take
-bash slurm.sh start 4         # 4 GPUs, everything; continues by itself past the 12-hour limit
-bash slurm.sh status
-bash slurm.sh stop
-```
-
-## 3. Watch and control
-
-```bash
-python3 dash.py               # live dashboard, Ctrl+C closes only the dashboard
-python3 dash.py --once        # print once
-tail -f runs/a-ours-cross/train.log
-bash stop.sh                  # stop; bash start.sh continues from the last epoch
-bash pack.sh                  # scores and logs in one small file
-```
-
-After a reboot, a crash or a time limit: `bash start.sh` again.
+If Slurm asks for an account: `SLURM_ARGS="-A myaccount" bash slurm.sh start 4`.
 
 ## What runs, in this order
 
@@ -67,7 +32,7 @@ After a reboot, a crash or a time limit: `bash start.sh` again.
 | | `e-ours-no-contrastive` | Ours without the contrastive loss, continued from epoch 30 |
 | 3, to epoch 100 | `a`, `c`, `d`, `b` | The contrastive runs, continued |
 
-Only one part: `bash start.sh contrastive20`, `contrastive` or `dinov3`.
+Only one part: `bash slurm.sh start 4 contrastive20`, `contrastive` or `dinov3`.
 
 ## The check at epoch 20
 
@@ -78,15 +43,15 @@ Look at it while step 2 runs. Don't continue step 3 if joint training adds nothi
 - If `c` and `d` score the same as `a`, the gain comes from the contrastive loss alone.
 - Crossing the precisions matters only if `a` beats `b` by at least 1 point.
 
-To skip step 3: `bash stop.sh`, then `bash start.sh dinov3`.
+To skip step 3: `bash slurm.sh stop`, then `bash slurm.sh start 4 dinov3`.
 
 ## Problems
 
 | What you see | What to do |
 |---|---|
-| `nvidia-smi` doesn't work | Ignore it if `bash check.sh` says READY |
-| `PyTorch can't see a GPU` | The driver itself is broken or older than 525; an admin has to fix or reboot it |
+| A job stays `PENDING` | `bash slurm.sh status` shows why. `QOS...` or `Assoc...Limit`: ask for fewer GPUs |
 | Out of GPU memory | It switches to the low-memory mode by itself and retries. Cards under 60 GB use that mode from the start |
-| A run says `failed` | `tail -50 runs/<name>/train.log`, fix it, `bash start.sh` |
+| A run says `failed` | `bash slurm.sh log <run>`, fix it, `bash slurm.sh start 4` |
+| `Disk quota exceeded` | Move the folder to a bigger disk: about 45 GB in total |
 
 `src/dino_train.py` has every option documented at the top.

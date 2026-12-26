@@ -20,6 +20,7 @@ def stop(msg):
     sys.exit(1)
 
 
+print("Machine:               " + os.uname().nodename)
 print("GPU device files:      " + (" ".join(sorted(glob.glob("/dev/nvidia[0-9]*"))) or "none"))
 print("/dev/nvidia-uvm:       " + ("yes" if os.path.exists("/dev/nvidia-uvm") else "no"))
 try:

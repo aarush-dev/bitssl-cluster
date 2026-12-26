@@ -1,7 +1,7 @@
-"""Runs the whole queue on every GPU PyTorch can see, one training job per GPU. Started by start.sh.
+"""Runs the whole queue on every GPU PyTorch can see, one training job per GPU. Started by slurm_job.sh.
 
 Order: the four contrastive runs to epoch 20 (the check), then the DINOv3 runs and the no-contrastive run to 100, then the contrastive
-runs to 100. Training saves every epoch, so a killed or timed-out job continues where it stopped: just start again. Doesn't use nvidia-smi.
+runs to 100. Training saves every epoch, so a killed or timed-out job continues where it stopped. Doesn't use nvidia-smi.
     python run.py [contrastive20 | contrastive | dinov3 | all]
 """
 import fcntl, json, os, shutil, subprocess, sys, threading, time
@@ -42,7 +42,7 @@ def gpus():
     out = [l for l in p.stdout.splitlines() if l.startswith("GPUS")]
     found = json.loads(out[0][4:]) if out else []
     if not found:
-        sys.exit("PyTorch can't see a GPU. Run: bash check.sh\n" + p.stderr[-1500:])
+        sys.exit("PyTorch can't see a GPU. Run: bash slurm.sh gpu\n" + p.stderr[-1500:])
     vis = os.environ.get("CUDA_VISIBLE_DEVICES")
     ids = [x.strip() for x in vis.split(",")] if vis else [str(i) for i in range(len(found))]
     return [(i, n, m) for i, (n, m) in zip(ids, found)]

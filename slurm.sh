@@ -1,29 +1,49 @@
 #!/bin/bash
-# For a cluster with Slurm: run this on the login node, it asks for the GPUs.
+# Everything goes through this script. Run it on the login node; it asks Slurm for the GPUs. You never call sbatch or srun yourself.
+#   bash slurm.sh setup               download and install (login node, needs internet, about 13 GB, safe to repeat)
 #   bash slurm.sh gpu                 can a job use a GPU? (seconds)
-#   bash slurm.sh test                real training steps on one GPU, estimates the hours (about 20 min)
-#   bash slurm.sh start [GPUs] [phase]   default: 4 GPUs, everything. Phases: see start.sh
-#   bash slurm.sh status | stop
-# Extra Slurm options (account, partition): SLURM_ARGS="-A myaccount" bash slurm.sh start 4
-# Jobs are limited to TIME (default 12 h). start queues several; they run one after another and continue from the last epoch.
+#   bash slurm.sh test                job: real training steps on one GPU, estimates the hours (about 20 min)
+#   bash slurm.sh start [GPUs] [phase]   jobs: the training. Default: 4 GPUs, everything
+#         phases: all | contrastive20 (contrastive runs to epoch 20) | contrastive | dinov3
+#   bash slurm.sh watch               live dashboard, Ctrl+C closes only the dashboard
+#   bash slurm.sh status              waiting or running?
+#   bash slurm.sh log [run]           follow the newest log, or one run's training log
+#   bash slurm.sh stop                stop; start again to continue from the last saved epoch
+#   bash slurm.sh pack                scores and logs in one small file
+# Extra Slurm options, e.g. an account:  SLURM_ARGS="-A myaccount" bash slurm.sh start 4
+# Partition and time limit:              PART=gpu TIME=12:00:00 (the defaults)
 cd "$(dirname "$0")"
 TIME="${TIME:-12:00:00}"; PART="${PART:-gpu}"; NAME=bitssl
+mkdir -p runs
+submit() {  # job name, GPUs, time, log, what slurm_job.sh should do, more sbatch options
+  local n=$1 g=$2 t=$3 log=$4 do=$5; shift 5
+  sbatch -p "$PART" $SLURM_ARGS -J "$n" --nodes=1 --ntasks=1 --gres=gpu:"$g" --cpus-per-task=$((g * 16)) --mem=$((g * 64))G \
+    --time="$t" --output="$PWD/runs/$log" --chdir="$PWD" --export=ALL,DO="$do" "$@" slurm_job.sh
+}
+ready() {
+  . ./env.sh
+  [ -f bundle/data/train_x80.npy ] && [ -f bundle/init/v3-ternary-alone/ckpt.pt ] || { echo "Downloads are incomplete. Run: bash slurm.sh setup"; exit 1; }
+}
 case "${1:-}" in
-  gpu)  exec srun -p "$PART" $SLURM_ARGS --gres=gpu:1 --cpus-per-task=2 --mem=8G --time=00:05:00 python3 gpu_test.py ;;
-  test) . ./env.sh; exec srun -p "$PART" $SLURM_ARGS -J bitssl-test --gres=gpu:1 --cpus-per-task=16 --mem=64G --time=01:00:00 bash check.sh --bench ;;
+  setup) exec bash setup.sh ;;
+  gpu)   exec srun -p "$PART" $SLURM_ARGS -J bitssl-gpu --gres=gpu:1 --cpus-per-task=2 --mem=8G --time=00:05:00 python3 gpu_test.py ;;
+  test)
+    ready; : > runs/test.log
+    submit bitssl-test 1 01:00:00 test.log bench || exit 1
+    echo "Follow it: bash slurm.sh log    (Ctrl+C stops only the display)" ;;
   start)
-    . ./env.sh
+    ready
     N="${2:-4}"; PHASE="${3:-all}"; JOBS="${JOBS:-$([ "$N" -ge 3 ] && echo 2 || echo 4)}"
-    [ -f bundle/data/train_x80.npy ] && [ -f bundle/init/v3-ternary-alone/ckpt.pt ] || { echo "bundle/ is incomplete. Run: bash fetch.sh"; exit 1; }
     if [ -n "$(squeue -h -u "$USER" -n $NAME)" ]; then echo "Already queued or running:"; squeue -u "$USER" -n $NAME; exit 1; fi
-    mkdir -p runs
-    for i in $(seq "$JOBS"); do   # singleton: only one job of this name runs at a time
-      sbatch -p "$PART" $SLURM_ARGS -J $NAME --dependency=singleton --nodes=1 --ntasks=1 --gres=gpu:"$N" --cpus-per-task=$((N * 16)) \
-        --mem=$((N * 64))G --time="$TIME" --output="$PWD/runs/slurm-%j.log" --chdir="$PWD" \
-        --export=ALL,PHASE="$PHASE" slurm_job.sh || exit 1
+    for i in $(seq "$JOBS"); do   # singleton: one at a time, each continues where the last one was cut off
+      submit $NAME "$N" "$TIME" "slurm-%j.log" "$PHASE" --dependency=singleton || exit 1
     done
-    echo; squeue -u "$USER" -n $NAME; echo; echo "Watch it: python3 dash.py" ;;
-  status) squeue -u "$USER" -n $NAME -o "%.10i %.9P %.8T %.10M %.10l %.6D %R" ;;
-  stop)   scancel -u "$USER" -n $NAME; echo "Stopped. Continue with: bash slurm.sh start" ;;
-  *) sed -n '2,8p' "$0" ;;
+    echo; echo "$JOBS jobs queued; they run one after another past the time limit. Watch: bash slurm.sh watch" ;;
+  watch)  exec python3 dash.py ;;
+  status) squeue -u "$USER" -n $NAME,bitssl-test -o "%.10i %.12j %.9P %.10T %.10M %.10l %R" ;;
+  log)    F="${2:+runs/$2/train.log}"; F="${F:-$(ls -t runs/*.log 2>/dev/null | head -1)}"
+          [ -f "$F" ] || { echo "No log yet."; exit 1; }; echo "== $F"; exec tail -n 40 -f "$F" ;;
+  stop)   scancel -u "$USER" -n $NAME,bitssl-test; echo "Stopped. Continue with: bash slurm.sh start" ;;
+  pack)   F="results_$(date +%Y%m%d_%H%M).tar.gz"; tar -czf "$F" --exclude='*.pt' --exclude='*.part' --exclude=lock runs && ls -lh "$F" ;;
+  *) sed -n '2,16p' "$0" ;;
 esac

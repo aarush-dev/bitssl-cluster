@@ -1,4 +1,4 @@
-"""Preflight, see check.sh. The GPU numbers come from PyTorch, never from nvidia-smi."""
+"""Preflight inside a job; --bench also times real training steps. The GPU numbers come from PyTorch, never from nvidia-smi."""
 import os, re, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -14,7 +14,7 @@ def ok(cond, msg, fix=""):
 
 SIZES = {"train_x80.npy": 2432428928, "train_y.npy": 253506, "validation_x80.npy": 96000128, "validation_y.npy": 10128}
 ok(all(os.path.exists(f"{ROOT}/data/{f}") and os.path.getsize(f"{ROOT}/data/{f}") == n for f, n in SIZES.items()), "training data",
-   "copy bundle/ from the machine where fetch.sh ran, then bash install.sh")
+   "bash slurm.sh setup")
 INIT = ("e-ours-no-contrastive", "v3-ours", "v3-fp-alone", "v3-ternary-alone")
 ok(all(os.path.exists(f"{ROOT}/bundle/init/{j}/ckpt.pt") for j in INIT), "checkpoints to continue from", "same as above")
 free = shutil.disk_usage(ROOT).free / 1e9
@@ -64,5 +64,6 @@ if "--bench" in sys.argv:
     one = [h("a-ours-cross", 100), h("b-ours-within", 100), h("c-fp-alone", 100), h("d-ternary-alone", 100), h("a-ours-cross", 70),
            h("v3-ours", 80), h("v3-fp-alone", 80), h("v3-fp-alone", 80)]
     n = torch.cuda.device_count()
-    print(f"\nEverything: about {sum(one) * 1.08:.0f} hours on one GPU" + (f", {max(sum(one) / n, max(one)) * 1.12:.0f} on these {n}" if n > 1 else "") +
+    print("\nTEST PASSED. Next: bash slurm.sh start 4")
+    print(f"Everything: about {sum(one) * 1.08:.0f} hours on one GPU" + (f", {max(sum(one) / n, max(one)) * 1.12:.0f} on these {n}" if n > 1 else "") +
           f". The epoch-20 check: about {(h('a-ours-cross', 20) + h('b-ours-within', 20) + h('c-fp-alone', 20) + h('d-ternary-alone', 20)) * 1.15:.1f} on one GPU.")

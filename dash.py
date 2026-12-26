@@ -80,7 +80,7 @@ def scores(j, L):
 
 def frame():
     now, out, alive = time.time(), [], queue_alive()
-    out.append(c(" BitDINO contrastive runs ", 7) + "  " + time.strftime("%d %b %H:%M:%S") + "   queue: " + (c("running on " + alive, 32) if alive else c("not running", 31)))
+    out.append(c(" BitDINO contrastive runs ", 7) + "  " + time.strftime("%d %b %H:%M:%S") + "   queue: " + (c("running on " + alive, 32) if alive else c("not running (waiting for GPUs? bash slurm.sh status)", 31)))
     out.append("")
     table = []
     for j, name in JOBS:
