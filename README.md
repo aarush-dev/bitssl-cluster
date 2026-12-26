@@ -4,6 +4,16 @@ One set of weights trained as a full-precision and a ternary ViT-S/8 on ImageNet
 
 **Status:** the scripts, and the contrastive loss for runs B, C and D, have not been run yet. Run `bash check.sh --bench` before the long run.
 
+## 0. Does the GPU work at all?
+
+One file, needs only `python3` (no PyTorch, no `nvidia-smi`, nothing to install):
+
+```bash
+curl -sL https://raw.githubusercontent.com/aarush-dev/bitssl-cluster/main/gpu_test.py | python3 -
+```
+
+Without internet, copy `gpu_test.py` over and run `python3 gpu_test.py`.
+
 ## 1. On a machine with internet
 
 ```bash
