@@ -1,0 +1,9 @@
+bundle/
+env/
+runs/
+data
+__pycache__/
+*.pt
+*.npy
+results_*.tar.gz
+.DS_Store
