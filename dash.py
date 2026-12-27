@@ -8,7 +8,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 RUNS = ROOT + "/runs"
 JOBS = [("a-ours-cross", "Ours, across precisions"), ("b-ours-within", "Ours, within ternary"), ("c-fp-alone", "Full precision alone"),
         ("d-ternary-alone", "Ternary alone"), ("e-ours-no-contrastive", "Ours, no contrastive"),
-        ("v3-ours", "DINOv3, ours"), ("v3-fp-alone", "DINOv3, full precision"), ("v3-ternary-alone", "DINOv3, ternary alone")]
+        ("v3-ours", "DINOv3, ours"), ("v3-fp-alone", "DINOv3, full precision"), ("v3-ternary-alone", "DINOv3, ternary alone"),
+        ("v3-two-step", "DINOv3, two-step"), ("f-ours-both", "Ours, both contrastive")]
 COLOR = {"training": 32, "scoring": 36, "finished": 34, "waiting": 33, "retrying": 33, "failed": 31, "queued": 90, "stopped?": 31}
 TTY = sys.stdout.isatty()
 
@@ -65,7 +66,7 @@ def queue_alive():
 
 def scores(j, L):
     """{epoch: [student fp, student ternary, teacher fp, teacher ternary]}, k-NN from the log, k-NN / linear where it was scored."""
-    show = (1, 0, 1, 0) if j.endswith("fp-alone") else (0, 1, 0, 1) if j.endswith("ternary-alone") else (1, 1, 1, 1)
+    show = (1, 0, 1, 0) if j.endswith("fp-alone") else (0, 1, 0, 1) if j.endswith("ternary-alone") else (0, 1, 1, 0) if j.endswith("two-step") else (1, 1, 1, 1)
     rows = {}
     for x in L:
         if "knn_s" in x:

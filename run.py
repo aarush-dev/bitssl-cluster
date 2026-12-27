@@ -2,7 +2,7 @@
 
 Order: the four contrastive runs to epoch 20 (the check), then the DINOv3 runs and the no-contrastive run to 100, then the contrastive
 runs to 100. Training saves every epoch, so a killed or timed-out job continues where it stopped. Doesn't use nvidia-smi.
-    python run.py [contrastive20 | contrastive | dinov3 | all]
+    python run.py [contrastive20 | contrastive | dinov3 | new | all]
 """
 import fcntl, json, os, shutil, subprocess, sys, threading, time
 
@@ -18,6 +18,8 @@ JOBS = {  # name: (flags, what it is)
     "v3-ours": (f"--recipe v3 {OURS} --low_mem 1", "DINOv3, ours without rank-48, continued from epoch 20"),
     "v3-fp-alone": ("--recipe v3 --bits fp", "DINOv3, full precision alone, continued from epoch 20"),
     "v3-ternary-alone": ("--recipe v3 --bits t --teacher LT", "DINOv3, ternary alone, continued from epoch 20"),
+    "v3-two-step": ("--recipe v3 --bits t --tckpt TEACHER", "DINOv3, ternary student distilled from the finished full-precision DINOv3"),
+    "f-ours-both": (f"{OURS} --xnce 0.5 --xkey t --xnce_fp 1", "Ours, contrastive loss on both students, own-precision keys, continued from epoch 20"),
 }
 C, V = ["a-ours-cross", "c-fp-alone", "d-ternary-alone", "b-ours-within"], ["v3-ours", "v3-ternary-alone", "v3-fp-alone"]
 E = "e-ours-no-contrastive"
@@ -26,6 +28,9 @@ FULL = [(j, s) for s in (50, 100) for j in C]
 V3 = [(j, s) for s in (50, 100) for j in V]
 NOX = [(E, 50), (E, 100)]
 PHASES = {"contrastive20": CHECK, "contrastive": CHECK + FULL + NOX, "dinov3": V3, "all": CHECK + V3 + NOX + FULL}
+NEW = [("v3-two-step", 20), ("f-ours-both", 50), ("v3-two-step", 50), ("v3-two-step", 100), ("f-ours-both", 100)]
+PHASES["new"] = NEW
+PHASES["all"] = PHASES["all"] + NEW
 MAX_FAILS = 3
 mutex, running, given_up = threading.Lock(), set(), set()
 
@@ -90,7 +95,7 @@ def do(job, stop, gpu, gib):
             os.replace(f"{d}/{f}.part", f"{d}/{f}")
     keep, log = f"{d}/ckpt_ep{stop}.pt", f"{d}/train.log"
     if not os.path.exists(keep):
-        flags = JOBS[job][0].split()
+        flags = [f"{ROOT}/bundle/teacher_v3_fp.pt" if x == "TEACHER" else x for x in JOBS[job][0].split()]
         if "--low_mem" not in flags and (gib < 60 or os.path.exists(f"{d}/low_mem")):
             flags += ["--low_mem", "1"]
         state(job, status="training", stop=stop, gpu=gpu)

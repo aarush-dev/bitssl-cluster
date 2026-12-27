@@ -50,7 +50,10 @@ From then on, training uploads by itself at every 10th epoch, every kept checkpo
 | | `e-ours-no-contrastive` | Ours without the contrastive loss, continued from epoch 30 |
 | 3, to epoch 100 | `a`, `c`, `d`, `b` | The contrastive runs, continued |
 
-Only one part: `bash slurm.sh start 4 contrastive20`, `contrastive` or `dinov3`.
+| 4, new on 2026-12-27 | `v3-two-step` | Ternary DINOv3 distilled from the finished full-precision DINOv3, from scratch to epoch 100 |
+| | `f-ours-both` | Ours, contrastive loss on both students, each matched to its own precision's teacher, epoch 20 to 100 |
+
+Only one part: `bash slurm.sh start 4 contrastive20`, `contrastive`, `dinov3` or `new` (`bash slurm.sh start 2 new`).
 
 ## The check at epoch 20
 

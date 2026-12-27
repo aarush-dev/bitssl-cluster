@@ -3,7 +3,7 @@ Changes from BitDINO, nothing else: run folder = --arm (relative to bitssl/), st
 --desc, DONE written at --stop_ep, and two teachers:
   LC      EMA of the latent weights, forward on them clamped to the ternary range [-s, s] (s = absmean scale)
   --tckpt a frozen, separately trained full-precision DINO network (its EMA teacher and center) as the teacher:
-          full-precision forward with full-precision activations, no EMA update (distillation baseline)
+          full-precision forward with full-precision activations, no EMA update (distillation baseline). Also with --recipe v3
 
 BitDINO pilot: DINO self-supervised ViT trained from scratch with ternary or binary weights.
 
@@ -159,6 +159,7 @@ p.add_argument("--line", type=int, default=0, help="1 = one pass per step, at a 
 p.add_argument("--tq_coarse", type=int, default=0, choices=[0, 1, 2], help="the ternary pass on the local crops only: 1 = all, 2 = the first two")
 p.add_argument("--xnce", type=float, default=0.0, help="weight of the ternary student -> full-precision teacher InfoNCE, own head")
 p.add_argument("--xkey", choices=["fp", "t"], default="fp", help="--xnce with --own_teacher: the teacher forward that gives the keys")
+p.add_argument("--xnce_fp", type=int, default=0, help="1: the full-precision student gets the --xnce loss too, same weight and head, keys from the full-precision teacher")
 p.add_argument("--crop_split", type=int, default=0, help="1 = each pass gets one global crop and half the local crops, none shared")
 p.add_argument("--seq", type=int, default=0, choices=[0, 1, 2], help="optimizer step between the two passes: 1 = full precision first, 2 = ternary first")
 p.add_argument("--stem", choices=["linear", "hmlp"], default="linear", help="patch embedding: hmlp = two non-overlapping stages")
@@ -182,7 +183,7 @@ for k, v1, v3 in (("lr", 5e-4, 1e-3), ("nlocal", 6, 8), ("out_dim", 4096, 65536)
         setattr(args, k, v3 if V3 and not V3S else v1)
 assert not V3 or not (args.alt or args.line or args.seq or args.twin or args.route or args.own_head or args.dis_weight or args.cross
                       or args.tq_coarse or args.pass_views or args.switch or args.pq or args.split or args.ste_clip or args.qpull
-                      or args.fullq or args.tckpt or args.probe_kl or args.gap_probe or args.tblend >= 0 or args.switch_ep or args.qknorm
+                      or args.fullq or args.probe_kl or args.gap_probe or args.tblend >= 0 or args.switch_ep or args.qknorm
                       or args.ls or args.branch_norm or args.teacher_weak or args.pool != "cls" or args.stem != "linear" or args.ffn != "gelu"), \
     "--recipe v3: none of the round-2/3 or BitDINO-ablation flags"
 assert not V3 or (args.teacher in ("LF", "LT") and (args.own_teacher or not args.dual) and args.bs % 64 == 0), "--recipe v3: LF / LT, --dual only with --own_teacher, --bs a multiple of 64"
@@ -199,6 +200,7 @@ assert not args.xnce and WS == 1 or (args.bs % WS == 0 and not V3 and not (args.
     or args.dis_weight or args.tq_coarse or args.pass_views or args.twin or args.own_head or args.route or args.qpull or args.tckpt
     or args.pq or args.split or args.gap_probe)), "--xnce / several GPUs: v1, the plain one- or two-pass step"
 assert not args.xnce or args.own_teacher or not args.dual and args.xkey == "fp", "--xnce: --own_teacher, or one model alone"
+assert not args.xnce_fp or args.xnce and args.own_teacher and args.xkey == "t", "--xnce_fp: --own_teacher --xnce w --xkey t, each student its own precision's teacher"
 assert not args.crop_split or (args.own_teacher and not V3 and args.nlocal % 2 == 0 and not (
     args.alt or args.line or args.seq or args.cross or args.dis_weight or args.tq_coarse or args.pass_views or args.low_mem or args.twin)), \
     "--crop_split: v1, --own_teacher, the plain two-pass step"
@@ -1344,7 +1346,7 @@ for ep in range(start_ep, args.epochs):
     sc0 = snapshot_codes(student) if quantized else None
     tc0 = snapshot_codes(teacher) if quantized else None
     perm = torch.randperm(N, device=dev)
-    tot, agree, pull, tent, tot_aux, tot_x = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    tot, agree, pull, tent, tot_aux, tot_x, tot_xfp = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     terms3 = {}
     mask_it = mask_pool.imap(collate_masks, range(step, step + IPE), chunksize=4) if V3 else None
     for it in range(IPE if V3 else 0):   # --recipe v3: one step of SSLMetaArch.forward_backward + train.py's do_train
@@ -1393,7 +1395,8 @@ for ep in range(start_ep, args.epochs):
         for m in (student.backbone, student.dino_head, student.ibot_head):   # clip_grad 3.0 per submodule
             nn.utils.clip_grad_norm_(m.parameters(), 3.0)
         opt.step()
-        ema_update(mom)
+        if not args.tckpt:
+            ema_update(mom)
         if it % 20 == 0:
             tot += passes[0][0].item()
             tot_aux += passes[1][0].item() if args.dual else 0
@@ -1450,10 +1453,11 @@ for ep in range(start_ep, args.epochs):
         with torch.autocast("cuda", torch.bfloat16):
             with torch.no_grad():
                 keyq = args.own_teacher and args.xkey == "t"   # the keys come from the ternary teacher forward
-                teacher.feat = bool(args.xnce) and not keyq
+                teacher.feat = bool(args.xnce) and (not keyq or bool(args.xnce_fp))
                 to = None if tern else tfwd(tv)
                 if teacher.feat:
                     to, zt = to
+                    zt_fp = zt
                 teacher.feat = False
                 to = None if tern else to.float()
                 teacher.feat = bool(args.xnce) and keyq
@@ -1470,6 +1474,7 @@ for ep in range(start_ep, args.epochs):
             if args.xnce and not args.low_mem:
                 og, zs = sfwd(glob_)
                 so = torch.cat([og, sfwd(loc)[0]]).float()
+                zs_fp = zs
             else:
                 so = None if args.low_mem or args.crop_split else torch.cat([sfwd(glob_), sfwd(loc)]).float()
         tp = F.softmax(((toq - centerq) if tern else (to - centerv)) / tt, dim=-1).chunk(2)
@@ -1480,7 +1485,8 @@ for ep in range(start_ep, args.epochs):
         c = args.cross
         if args.low_mem:
             opt.zero_grad(set_to_none=True)
-            loss, sl, lx = low_mem_pass(glob_, loc, tp, 1.0, None if args.dual or not args.xnce else zt)
+            loss, sl, lx = low_mem_pass(glob_, loc, tp, 1.0, zt_fp if args.xnce_fp or args.xnce and not args.dual else None)
+            lx_fp = lx
         elif args.crop_split:
             loss, sl = half_pass(glob_, loc, tp, step % 2)
         else:
@@ -1514,6 +1520,11 @@ for ep in range(start_ep, args.epochs):
         if args.xnce:
             if not args.dual and not args.low_mem:
                 lx = cross_nce(zs, zt)
+            if args.xnce_fp:
+                if not args.low_mem:
+                    lx_fp = cross_nce(zs_fp, zt_fp)
+                    obj = obj + args.xnce * lx_fp
+                tot_xfp += lx_fp.item() if it % 20 == 0 else 0
             obj = obj + args.xnce * lx
             tot_x += lx.item() if it % 20 == 0 else 0
         if args.qpull:  # relative squared distance of latent weights from their rounded values, averaged over layers
@@ -1591,6 +1602,8 @@ for ep in range(start_ep, args.epochs):
         rec["loss_aux"] = tot_aux / nlog
     if args.xnce:
         rec["loss_x"] = tot_x / nlog
+    if args.xnce_fp:
+        rec["loss_x_fp"] = tot_xfp / nlog
     if args.route:
         rec["band_frac"] = band_share(RMODS, args.band)
     if args.own_teacher:

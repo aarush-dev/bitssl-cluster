@@ -6,7 +6,8 @@
 #   bash slurm.sh gpu                 can a job use a GPU? (seconds)
 #   bash slurm.sh test                job: real training steps on one GPU, estimates the hours (about 20 min)
 #   bash slurm.sh start [GPUs] [phase]   jobs: the training. Default: 4 GPUs, everything
-#         phases: all | contrastive20 (contrastive runs to epoch 20) | contrastive | dinov3
+#         phases: all | contrastive20 (contrastive runs to epoch 20) | contrastive | dinov3 |
+#                 new (DINOv3 two-step, contrastive on both students)
 #   bash slurm.sh watch               live dashboard, Ctrl+C closes only the dashboard
 #   bash slurm.sh status              waiting or running?
 #   bash slurm.sh log [run]           follow the newest log, or one run's training log
@@ -27,7 +28,7 @@ submit() {  # job name, GPUs, time, log, what slurm_job.sh should do, more sbatc
 }
 ready() {
   . ./env.sh
-  [ -f bundle/data/train_x80.npy ] && [ -f bundle/init/v3-ternary-alone/ckpt.pt ] || { echo "Downloads are incomplete. Run: bash slurm.sh setup"; exit 1; }
+  [ -f bundle/data/train_x80.npy ] && [ -f bundle/teacher_v3_fp.pt ] || { echo "Downloads are incomplete. Run: bash slurm.sh setup"; exit 1; }
 }
 hf_setup() {  # the hf command and the login, once
   . ./env.sh
@@ -83,5 +84,5 @@ case "${1:-}" in
     nohup bash -c 'while [ -n "$(squeue -h -u "$USER" -n "$NAME")" ]; do "$PY" hf_upload.py due; sleep 60; done; "$PY" hf_upload.py all' >> runs/hf.log 2>&1 < /dev/null &
     echo "Uploading in the background until the training jobs end. Log: runs/hf.log" ;;
   pack)   F="results_$(date +%Y%m%d_%H%M).tar.gz"; tar -czf "$F" --exclude='*.pt' --exclude='*.part' --exclude=lock --exclude=.hf runs && ls -lh "$F" ;;
-  *) sed -n '2,21p' "$0" ;;
+  *) sed -n '2,20p' "$0" ;;
 esac

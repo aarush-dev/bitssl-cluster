@@ -15,8 +15,8 @@ def ok(cond, msg, fix=""):
 SIZES = {"train_x80.npy": 2432428928, "train_y.npy": 253506, "validation_x80.npy": 96000128, "validation_y.npy": 10128}
 ok(all(os.path.exists(f"{ROOT}/data/{f}") and os.path.getsize(f"{ROOT}/data/{f}") == n for f, n in SIZES.items()), "training data",
    "bash slurm.sh setup")
-INIT = ("e-ours-no-contrastive", "v3-ours", "v3-fp-alone", "v3-ternary-alone")
-ok(all(os.path.exists(f"{ROOT}/bundle/init/{j}/ckpt.pt") for j in INIT), "checkpoints to continue from", "same as above")
+INIT = ("e-ours-no-contrastive", "v3-ours", "v3-fp-alone", "v3-ternary-alone", "f-ours-both")
+ok(all(os.path.exists(f"{ROOT}/bundle/init/{j}/ckpt.pt") for j in INIT) and os.path.exists(f"{ROOT}/bundle/teacher_v3_fp.pt"), "checkpoints to continue from", "same as above")
 free = shutil.disk_usage(ROOT).free / 1e9
 ok(free > 25, f"disk: {free:.0f} GB free, about 25 needed for checkpoints")
 import torch
