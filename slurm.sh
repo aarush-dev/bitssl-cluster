@@ -5,16 +5,15 @@
 #   bash slurm.sh setup               download and install (login node, needs internet, about 13 GB, safe to repeat)
 #   bash slurm.sh gpu                 can a job use a GPU? (seconds)
 #   bash slurm.sh test                job: real training steps on one GPU, estimates the hours (about 20 min)
-#   bash slurm.sh start [GPUs] [phase]   jobs: the training. Default: 4 GPUs, everything
-#         phases: all | contrastive20 (contrastive runs to epoch 20) | contrastive | dinov3 |
-#                 new (DINOv3 two-step, contrastive on both students)
+#   bash slurm.sh list                every experiment: its name, whether it is finished, what it is
+#   bash slurm.sh start GPUs NAME...  train these experiments, e.g.: bash slurm.sh start 2 dinov3-two-step contrastive-ours-both
+#                                     Finished ones are skipped, half-finished ones continue. No name: everything unfinished
 #   bash slurm.sh watch               live dashboard, Ctrl+C closes only the dashboard
 #   bash slurm.sh status              waiting or running?
-#   bash slurm.sh log [run]           follow the newest log, or one run's training log
+#   bash slurm.sh log [NAME]          follow the newest log, or one experiment's training log
 #   bash slurm.sh stop                stop; start again to continue from the last saved epoch
 #   bash slurm.sh upload              put all scores, logs and checkpoints on Hugging Face. The first time it installs the hf command and
 #                                     asks for your token; from then on training uploads by itself after every step
-#   bash slurm.sh upload auto         only if the GPU machines have no internet: upload after every step from this login node
 #   bash slurm.sh pack                scores and logs in one small file
 # Extra Slurm options, e.g. an account:  SLURM_ARGS="-A myaccount" bash slurm.sh start 4
 # Partition and time limit:              PART=gpu TIME=12:00:00 (the defaults)
@@ -35,6 +34,10 @@ hf_setup() {  # the hf command and the login, once
   "$PY" -c "import huggingface_hub" 2>/dev/null || { echo "Installing the Hugging Face command line tool"
     PIP_CONFIG_FILE=/dev/null "$PY" -m pip install -q --no-cache-dir --retries 10 huggingface_hub==2.8.0 || return 1; }
   [ -f runs/.hf/config.json ] && [ -z "$HF_REPO" ] || "$PY" hf_upload.py setup
+}
+uploads() {  # the jobs upload by themselves; this steps in from the login node when the GPU machine can't (no internet)
+  export PY NAME
+  nohup bash -c 'while [ -n "$(squeue -h -u "$USER" -n "$NAME")" ]; do "$PY" hf_upload.py backup; sleep 60; done; "$PY" hf_upload.py all' >> runs/hf.log 2>&1 < /dev/null &
 }
 step() { echo; echo "=== [$1 of 5] $2   ($(date +%H:%M:%S))"; }
 fail() { echo; echo "=== STOPPED at step $1. Fix it (or send the lines above), then run the same command again."; exit 1; }
@@ -65,24 +68,29 @@ case "${1:-}" in
     echo "Follow it: bash slurm.sh log    (Ctrl+C stops only the display)" ;;
   start)
     ready
-    N="${2:-4}"; PHASE="${3:-all}"; JOBS="${JOBS:-$([ "$N" -ge 3 ] && echo 2 || echo 4)}"
+    N="${2:-4}"; [[ "$N" =~ ^[0-9]+$ ]] || { echo "First the number of GPUs, then the names: bash slurm.sh start 2 dinov3-two-step"; exit 1; }
+    JOBS="${JOBS:-$([ "$N" -ge 3 ] && echo 2 || echo 4)}"
     if [ -n "$(squeue -h -u "$USER" -n $NAME)" ]; then echo "Already queued or running:"; squeue -u "$USER" -n $NAME; exit 1; fi
     [ -f runs/.hf/config.json ] || { [ -t 0 ] && hf_setup; } || echo "Training WITHOUT uploads to Hugging Face. To turn them on: bash slurm.sh upload"
+    PLAN="$("$PY" run.py --plan "${@:3}")" || exit 1
+    K=$(awk -F+ '{print NF}' <<< "$PLAN")   # one experiment per GPU
+    [ "$N" -le "$K" ] || { echo "Taking $K GPU(s), not $N: one experiment uses one GPU."; N=$K; }
     for i in $(seq "$JOBS"); do   # singleton: one at a time, each continues where the last one was cut off
-      submit $NAME "$N" "$TIME" "slurm-%j.log" "$PHASE" --dependency=singleton || exit 1
+      submit $NAME "$N" "$TIME" "slurm-%j.log" "$PLAN" --dependency=singleton || exit 1
     done
+    [ ! -f runs/.hf/config.json ] || uploads
     echo; echo "$JOBS jobs queued; they run one after another past the time limit. Watch: bash slurm.sh watch" ;;
   watch)  exec python3 dash.py ;;
   status) squeue -u "$USER" -n $NAME,bitssl-test -o "%.10i %.12j %.9P %.10T %.10M %.10l %R" ;;
-  log)    F="${2:+runs/$2/train.log}"; F="${F:-$(ls -t runs/*.log 2>/dev/null | head -1)}"
+  list)   exec python3 dash.py --list ;;
+  log)    D="$(python3 -c 'import json,sys; print({e["name"]: e["folder"] for e in json.load(open("experiments.json"))}.get(sys.argv[1], sys.argv[1]))' "${2:-}")"
+          F="${D:+runs/$D/train.log}"; F="${F:-$(ls -t runs/*.log 2>/dev/null | head -1)}"
           [ -f "$F" ] || { echo "No log yet."; exit 1; }; echo "== $F"; exec tail -n 40 -f "$F" ;;
   stop)   scancel -u "$USER" -n $NAME,bitssl-test; echo "Stopped. Continue with: bash slurm.sh start" ;;
   upload)
     hf_setup || exit 1
     [ "${2:-}" = auto ] || exec "$PY" hf_upload.py all
-    export PY NAME
-    nohup bash -c 'while [ -n "$(squeue -h -u "$USER" -n "$NAME")" ]; do "$PY" hf_upload.py due; sleep 60; done; "$PY" hf_upload.py all' >> runs/hf.log 2>&1 < /dev/null &
-    echo "Uploading in the background until the training jobs end. Log: runs/hf.log" ;;
+    uploads; echo "Uploading in the background until the training jobs end. Log: runs/hf.log" ;;
   pack)   F="results_$(date +%Y%m%d_%H%M).tar.gz"; tar -czf "$F" --exclude='*.pt' --exclude='*.part' --exclude=lock --exclude=.hf runs && ls -lh "$F" ;;
-  *) sed -n '2,20p' "$0" ;;
+  *) sed -n '2,19p' "$0" ;;
 esac

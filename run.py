@@ -1,36 +1,28 @@
 """Runs the whole queue on every GPU PyTorch can see, one training job per GPU. Started by slurm_job.sh.
 
-Order: the four contrastive runs to epoch 20 (the check), then the DINOv3 runs and the no-contrastive run to 100, then the contrastive
-runs to 100. Training saves every epoch, so a killed or timed-out job continues where it stopped. Doesn't use nvidia-smi.
-    python run.py [contrastive20 | contrastive | dinov3 | new | all]
+The experiments, their names and what they are: experiments.json. Training saves every epoch, so a killed or timed-out job continues
+where it stopped, and a finished experiment is never trained again. Doesn't use nvidia-smi.
+    python run.py NAME+NAME...          train these
+    python run.py --plan [NAME ...]     only say what would run
 """
-import fcntl, json, os, shutil, subprocess, sys, threading, time
+import fcntl, json, os, shutil, subprocess, sys, threading, time, urllib.error, urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC, RUNS, INIT = f"{ROOT}/src", f"{ROOT}/runs", f"{ROOT}/bundle/init"
-OURS = "--bits fp --tround t --dual 0.5 --own_teacher 1"
-JOBS = {  # name: (flags, what it is)
-    "a-ours-cross": (f"{OURS} --xnce 0.5 --xkey fp", "Ours: ternary student matched to the full-precision teacher"),
-    "b-ours-within": (f"{OURS} --xnce 0.5 --xkey t", "Ours, not crossing: ternary student matched to the ternary teacher"),
-    "c-fp-alone": ("--bits fp --xnce 0.5", "Full precision alone + ordinary contrastive loss"),
-    "d-ternary-alone": ("--bits t --teacher LT --xnce 0.5", "Ternary alone + ordinary contrastive loss"),
-    "e-ours-no-contrastive": (OURS, "Ours without the contrastive loss, continued from epoch 30"),
-    "v3-ours": (f"--recipe v3 {OURS} --low_mem 1", "DINOv3, ours without rank-48, continued from epoch 20"),
-    "v3-fp-alone": ("--recipe v3 --bits fp", "DINOv3, full precision alone, continued from epoch 20"),
-    "v3-ternary-alone": ("--recipe v3 --bits t --teacher LT", "DINOv3, ternary alone, continued from epoch 20"),
-    "v3-two-step": ("--recipe v3 --bits t --tckpt TEACHER", "DINOv3, ternary student distilled from the finished full-precision DINOv3"),
-    "f-ours-both": (f"{OURS} --xnce 0.5 --xkey t --xnce_fp 1", "Ours, contrastive loss on both students, own-precision keys, continued from epoch 20"),
-}
-C, V = ["a-ours-cross", "c-fp-alone", "d-ternary-alone", "b-ours-within"], ["v3-ours", "v3-ternary-alone", "v3-fp-alone"]
-E = "e-ours-no-contrastive"
-CHECK = [(j, 20) for j in C]
-FULL = [(j, s) for s in (50, 100) for j in C]
-V3 = [(j, s) for s in (50, 100) for j in V]
-NOX = [(E, 50), (E, 100)]
-PHASES = {"contrastive20": CHECK, "contrastive": CHECK + FULL + NOX, "dinov3": V3, "all": CHECK + V3 + NOX + FULL}
-NEW = [("v3-two-step", 20), ("f-ours-both", 50), ("v3-two-step", 50), ("v3-two-step", 100), ("f-ours-both", 100)]
-PHASES["new"] = NEW
-PHASES["all"] = PHASES["all"] + NEW
+EXP = json.load(open(f"{ROOT}/experiments.json"))
+NAME = {e["folder"]: e["name"] for e in EXP}   # folders in runs/ keep their first names, so nothing finished is ever trained again
+JOBS = {e["folder"]: (e["flags"], e["about"]) for e in EXP}
+HF_RUNS = "aarush22/bitssl-cluster-runs"
+
+
+def tasks_for(names):
+    """[(folder, stop)] of these experiments: every one to its first stop, then to its second..."""
+    old = dict(new=["dinov3-two-step", "contrastive-ours-both"], all=[e["name"] for e in EXP])   # words from before the names
+    names = [n for x in names for n in old.get(x, [x])]
+    e = [x for n in names for x in EXP if x["name"] == n]
+    return [(x["folder"], x["stops"][k]) for k in range(3) for x in e if k < len(x["stops"])]
+
+
 MAX_FAILS = 3
 mutex, running, given_up = threading.Lock(), set(), set()
 
@@ -106,7 +98,7 @@ def do(job, stop, gpu, gib):
             if rc:
                 if "out of memory" in tail(log).lower():
                     open(f"{d}/low_mem", "w").close()
-                    say(f"{job}: out of GPU memory, using the low-memory mode from now on")
+                    say(f"{NAME[job]}: out of GPU memory, using the low-memory mode from now on")
                 return False
         shutil.copy(f"{d}/ckpt.pt", keep + ".part")
         os.replace(keep + ".part", keep)
@@ -162,19 +154,19 @@ def worker(gpu, name, gib, tasks, fails):
             time.sleep(20)
             continue
         job, stop, lock = t
-        say(f"GPU {gpu}: {job} -> epoch {stop}")
+        say(f"GPU {gpu}: {NAME[job]} -> epoch {stop}")
         try:
             ok = do(job, stop, gpu, gib)
         except Exception as e:   # a full disk, a missing file: count it, keep the other GPUs going
             ok = False
-            say(f"{job}: {type(e).__name__}: {e}")
+            say(f"{NAME[job]}: {type(e).__name__}: {e}")
         with mutex:
             if ok:
-                say(f"GPU {gpu}: {job} finished epoch {stop}")
+                say(f"GPU {gpu}: {NAME[job]} finished epoch {stop}")
                 state(job, status="waiting" if any(j == job and not done(j, s) for j, s in tasks) else "finished", stop=stop)
             else:
                 fails[job] = fails.get(job, 0) + 1
-                say(f"{job} FAILED ({fails[job]} of {MAX_FAILS}), see runs/{job}/train.log")
+                say(f"{NAME[job]} FAILED ({fails[job]} of {MAX_FAILS}), see: bash slurm.sh log {NAME[job]}")
                 if fails[job] >= MAX_FAILS:
                     given_up.add(job)
                 state(job, status="failed" if job in given_up else "retrying", stop=stop)
@@ -182,18 +174,63 @@ def worker(gpu, name, gib, tasks, fails):
         lock.close()
 
 
+def on_hf(folder):
+    """Files of an experiment on Hugging Face; [] if none, None if it can't be checked."""
+    try:
+        repo = json.load(open(f"{RUNS}/.hf/config.json"))["repo"]
+    except (OSError, ValueError, KeyError):
+        repo = HF_RUNS
+    try:
+        with urllib.request.urlopen(f"https://huggingface.co/api/models/{repo}/tree/main/{folder}", timeout=15) as r:
+            return [os.path.basename(f["path"]) for f in json.load(r)]
+    except urllib.error.HTTPError as e:
+        return [] if e.code == 404 else None
+    except (OSError, ValueError):
+        return None
+
+
+def plan(names):
+    """For slurm.sh start: checks the names, leaves out what is finished here or on Hugging Face, prints the rest for the job."""
+    known, note = [e["name"] for e in EXP], lambda *a: print(*a, file=sys.stderr)
+    wrong = [n for n in names if n not in known + ["new", "all"]]
+    if wrong:
+        sys.exit(f"No experiment called {', '.join(wrong)}. The names:\n  " + "\n  ".join(known))
+    go, unchecked = [], False
+    for f in dict.fromkeys(f for f, _ in tasks_for(names or ["all"])):
+        stops, ep, hf = [s for g, s in tasks_for([NAME[f]])], epoch_done(f"{RUNS}/{f}"), []
+        here = all(done(f, s) for s in stops)
+        if not here and not ep:   # nothing on this machine: was it run somewhere else?
+            hf = on_hf(f)
+            unchecked |= hf is None
+        if here or hf and f"probe_ep{stops[-1]}" in hf:
+            note(f"  SKIP   {NAME[f]:<26} already finished" + ("" if here else ", its results are on Hugging Face"))
+        elif hf:
+            note(f"  SKIP   {NAME[f]:<26} already started on another machine: Hugging Face has part of it")
+        else:
+            note(f"  RUN    {NAME[f]:<26} " + (f"continues from epoch {ep}" if ep else "starts" + (" from the epoch-20 checkpoint" if f == "f-ours-both" else "")) + f", to epoch {stops[-1]}")
+            go.append(NAME[f])
+    if unchecked:
+        note("  (couldn't reach Hugging Face, so only this folder was checked for finished runs)")
+    if not go:
+        sys.exit("Nothing to run.")
+    print("+".join(go))
+
+
 if __name__ == "__main__":
-    phase = sys.argv[1] if len(sys.argv) > 1 else "all"
-    if phase not in PHASES:
-        sys.exit(f"phase: {' | '.join(PHASES)}")
-    tasks, g = PHASES[phase], gpus()
+    if sys.argv[1:2] == ["--plan"]:
+        plan(sys.argv[2:])
+        sys.exit()
+    names = (sys.argv[1] if len(sys.argv) > 1 else "all").split("+")
+    tasks, g = tasks_for(names), gpus()
+    if not tasks:
+        sys.exit(f"no such experiment: {names}")
     os.makedirs(RUNS, exist_ok=True)
-    say(f"phase {phase}, {len(g)} GPU(s): " + ", ".join(f"{i} = {n}, {m:.0f} GiB" for i, n, m in g))
+    say(f"{', '.join(names)}, {len(g)} GPU(s): " + ", ".join(f"{i} = {n}, {m:.0f} GiB" for i, n, m in g))
     threading.Thread(target=heartbeat, daemon=True).start()
     threading.Thread(target=uploader, daemon=True).start()
     th = [threading.Thread(target=worker, args=(*x, tasks, fails)) for fails in [{}] for x in g]
     [t.start() for t in th]
     [t.join() for t in th]
-    say("QUEUE DONE" if all(done(j, s) for j, s in tasks) else "QUEUE ENDED" + (f", gave up on: {', '.join(sorted(given_up))}" if given_up else ""))
+    say("QUEUE DONE" if all(done(j, s) for j, s in tasks) else "QUEUE ENDED" + (f", gave up on: {', '.join(sorted(NAME[j] for j in given_up))}" if given_up else ""))
     uploader("all")
     sys.exit(bool(given_up))

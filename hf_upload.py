@@ -1,6 +1,7 @@
 """Uploads runs/ to Hugging Face: scores, logs and checkpoints. Called by slurm.sh and run.py.
     python hf_upload.py setup   once: asks for the token, creates the repo, remembers both
     python hf_upload.py all     everything that is new or changed, then compares the repo with this folder
+    python hf_upload.py backup  on the login node: like due, but only while the last upload failed
     python hf_upload.py due     only runs that passed a step since their last upload (each 10th epoch, a kept checkpoint, a score)
 The token is saved where the hf command keeps it (~/.cache/huggingface), never in this folder. Repo: <account>/bitssl-cluster-runs, or
 HF_REPO=name/repo. In uploaded text the folder and user names of this machine are replaced.
@@ -73,6 +74,9 @@ def upload(api, repo, files, now, msg):
                     shutil.copy(src, dst)
         with open(f"{t}/scores.txt", "w") as b:
             b.write(subprocess.run([sys.executable, f"{ROOT}/dash.py", "--once"], capture_output=True, text=True).stdout.replace(user, "user"))
+        with open(f"{t}/README.md", "w") as b:   # the repo's front page: which folder is which experiment
+            b.write("# BitDINO experiments\n\nScores: `scores.txt`.\n\n| Experiment | Folder | What it is |\n|---|---|---|\n" +
+                    "".join(f"| **{e['name']}** | `{e['folder']}` | {e['about']} |\n" for e in load(f"{ROOT}/experiments.json", [])))
         api.upload_folder(repo_id=repo, folder_path=t, commit_message=msg)
     up = load(f"{HF}/uploaded.json", {})
     up.update({f: now[f] for f in files})
@@ -119,6 +123,10 @@ def main(mode):
     repo = load(f"{HF}/config.json", {}).get("repo")
     if not repo:
         sys.exit("Not set up. Run: bash slurm.sh upload")
+    if mode == "backup":
+        if load(f"{HF}/status.json", {}).get("ok", True):
+            return
+        mode = "due"
     lock = open(f"{HF}/lock", "w")   # one upload at a time; the periodic one just comes back later
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if mode == "due" else 0))

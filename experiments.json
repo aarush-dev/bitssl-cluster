@@ -1,0 +1,12 @@
+[
+ {"name": "dinov3-ours", "folder": "v3-ours", "about": "DINOv3, our method: one set of weights, each precision its own teacher", "flags": "--recipe v3 --bits fp --tround t --dual 0.5 --own_teacher 1 --low_mem 1", "stops": [50, 100]},
+ {"name": "dinov3-fp-alone", "folder": "v3-fp-alone", "about": "DINOv3, full-precision model trained alone", "flags": "--recipe v3 --bits fp", "stops": [50, 100]},
+ {"name": "dinov3-ternary-alone", "folder": "v3-ternary-alone", "about": "DINOv3, ternary model trained alone", "flags": "--recipe v3 --bits t --teacher LT", "stops": [50, 100]},
+ {"name": "dinov3-two-step", "folder": "v3-two-step", "about": "DINOv3, ternary model taught by the finished dinov3-fp-alone", "flags": "--recipe v3 --bits t --tckpt TEACHER", "stops": [20, 50, 100]},
+ {"name": "dino-ours", "folder": "e-ours-no-contrastive", "about": "DINO, our method: one set of weights, each precision its own teacher", "flags": "--bits fp --tround t --dual 0.5 --own_teacher 1", "stops": [50, 100]},
+ {"name": "contrastive-ours-both", "folder": "f-ours-both", "about": "DINO, our method + contrastive loss on both students, each matched to its own teacher", "flags": "--bits fp --tround t --dual 0.5 --own_teacher 1 --xnce 0.5 --xkey t --xnce_fp 1", "stops": [50, 100]},
+ {"name": "contrastive-ours-cross", "folder": "a-ours-cross", "about": "DINO + contrastive loss on the ternary student, matched to the full-precision teacher", "flags": "--bits fp --tround t --dual 0.5 --own_teacher 1 --xnce 0.5 --xkey fp", "stops": [20, 50, 100]},
+ {"name": "contrastive-ours-within", "folder": "b-ours-within", "about": "DINO + contrastive loss on the ternary student, matched to the ternary teacher", "flags": "--bits fp --tround t --dual 0.5 --own_teacher 1 --xnce 0.5 --xkey t", "stops": [20, 50, 100]},
+ {"name": "contrastive-fp-alone", "folder": "c-fp-alone", "about": "DINO + contrastive loss, full-precision model trained alone", "flags": "--bits fp --xnce 0.5", "stops": [20, 50, 100]},
+ {"name": "contrastive-ternary-alone", "folder": "d-ternary-alone", "about": "DINO + contrastive loss, ternary model trained alone", "flags": "--bits t --teacher LT --xnce 0.5", "stops": [20, 50, 100]}
+]

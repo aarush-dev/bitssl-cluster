@@ -218,6 +218,14 @@ dev = "cuda"
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
 RUN = args.arm if RANK == 0 else f"/tmp/rank{RANK}/{args.arm}"
+
+
+def stage(msg):
+    """What a run is doing outside the training steps, for the dashboard; progress.json has the steps."""
+    if RANK == 0:
+        print(f"STAGE {time.time():.0f} {msg}", flush=True)
+
+
 if WS > 1:
     import torch.distributed as dist
     dist.init_process_group("nccl")
@@ -734,12 +742,14 @@ def center(u8):
 # ---------------- data ----------------
 from core import HMLP, SwitchNorm, add_private, band_share, cell_log, cell_scale, load_data, lora_rel, routed_backward, set_line  # strict split: training images identical to validation images are dropped, then asserted
 
+stage("loading the images")
 Xtr, Ytr, Xva, Yva, ndup = load_data(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data"))
 N = Xtr.shape[0]
 IPE = N // args.bs
 TOTAL = IPE * args.epochs
 
 # ---------------- models ----------------
+stage("building the models")
 # v3: drop path 0.1 (our ViT-S DINO rate; the IN-1k config's 0.3 is for ViT-L), the same in every block as in DINOv3
 student = (Net3(args, 0.1, args.rope_jitter) if V3 else Net(args, 0.1)).to(dev)
 student.apply(init)
@@ -1332,6 +1342,7 @@ def adam_step(ep):
 
 # ---------------- train ----------------
 step = start_ep * IPE
+FIRST = step   # the first step compiles, minutes long: its parts are announced
 if V3:   # masks on the CPU in a worker process, as the official data loader's collate; seeded by step
     import multiprocessing
     mask_pool = multiprocessing.get_context("fork").Pool(1)
@@ -1367,6 +1378,8 @@ for ep in range(start_ep, args.epochs):
         for k, tern in enumerate((False, True) if args.dual else (QUANTIZED,)):   # --dual: full precision, then ternary (x --dual)
             pw = args.dual if k else 1.0
             with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
+                if step == FIRST:
+                    stage(f"compiling the teacher{' (ternary)' if k else ''}")
                 if args.own_teacher and tern:
                     set_bits(teacher, args.tround, True)
                 _, tc, tpatch = tfwd(glob_, None, idx)
@@ -1376,11 +1389,15 @@ for ep in range(start_ep, args.epochs):
             if args.dual:   # same crops, masks and drop-path draws in both passes
                 set_qflags(tern)
                 torch.cuda.set_rng_state(rng)
+            if step == FIRST:
+                stage("compiling the student, large crops")
             with torch.autocast("cuda", torch.bfloat16):
                 cls, gd, gi = sfwd(glob_, masks, idx)
             lg, r = losses3(td, ti, cls, gd, gi, masks=masks, mw=mw)
             if args.low_mem:
                 (pw * lg).backward()
+            if step == FIRST:
+                stage("compiling the student, small crops")
             with torch.autocast("cuda", torch.bfloat16):
                 ld = sfwd(loc)
             ll, rl = losses3(td, ld=ld)
@@ -1390,6 +1407,8 @@ for ep in range(start_ep, args.epochs):
                 obj = obj + pw * (lg + ll)
             r.update(rl)
             passes.append((lg.detach() + ll.detach(), r, td, gd))
+        if step == FIRST:
+            stage("compiling the backward pass")
         if not args.low_mem:
             obj.backward()
         for m in (student.backbone, student.dino_head, student.ibot_head):   # clip_grad 3.0 per submodule
@@ -1450,6 +1469,8 @@ for ep in range(start_ep, args.epochs):
             al = set_line(LMODS, line_gen)
             tern = al >= 0.5
             set_bits(teacher, "line", tern)
+        if step == FIRST:
+            stage("compiling the teacher")
         with torch.autocast("cuda", torch.bfloat16):
             with torch.no_grad():
                 keyq = args.own_teacher and args.xkey == "t"   # the keys come from the ternary teacher forward
@@ -1471,6 +1492,8 @@ for ep in range(start_ep, args.epochs):
                 set_qflags(QUANTIZED or tern or args.seq == 2)
             if args.dual or args.twin:
                 rng = torch.cuda.get_rng_state()
+            if step == FIRST:
+                stage("compiling the student")
             if args.xnce and not args.low_mem:
                 og, zs = sfwd(glob_)
                 so = torch.cat([og, sfwd(loc)[0]]).float()
@@ -1537,6 +1560,8 @@ for ep in range(start_ep, args.epochs):
             routed_backward(RMODS, None if tern else loss, obj if tern else None if args.alt else args.dual * aux,
                             args.route, args.band)
         elif not args.low_mem:
+            if step == FIRST:
+                stage("compiling the backward pass")
             opt.zero_grad(set_to_none=True)
             obj.backward()
         if WS > 1:
@@ -1618,6 +1643,7 @@ for ep in range(start_ep, args.epochs):
         rec["flip_t"] = flip_rate(tc0, snapshot_codes(teacher))
     final = ep == args.epochs - 1
     if final or (ep + 1) % args.eval_every == 0:
+        stage(f"epoch {ep + 1} trained, measuring k-NN")
         rec.update(evaluate(final))
     log(rec)
     twin_ck = dict(student_t=student_t.state_dict(), teacher_t=teacher_t.state_dict(), opt_t=opt_t.state_dict()) if args.twin else {}

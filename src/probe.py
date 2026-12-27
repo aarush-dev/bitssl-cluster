@@ -1,7 +1,7 @@
 """k-NN (k = 10, 20) and linear probe of every forward in a checkpoint. Runs the training script's own setup up to its resume section.
 Run from src/:  python probe.py --arm <output folder> --run <run folder> --gpu 1
 Forwards: s full-precision student, sq student made ternary, t full-precision teacher, tq teacher made ternary."""
-import argparse, json, math, os, re, shutil, sys, tempfile
+import argparse, json, math, os, re, shutil, sys, tempfile, time
 
 GPU = "--gpu" in sys.argv and sys.argv[sys.argv.index("--gpu") + 1] == "1"
 if not GPU:
@@ -80,7 +80,8 @@ def hits(ftr, fva, k, T=0.07):
 pool = "cls" if DINO else ns["M"].POOL
 n = Yva.shape[0]
 r, H = dict(epoch=ck["epoch"] + 1, n_val=n), {}
-for name in ("s", "sq", "t", "tq"):
+for i, name in enumerate(("s", "sq", "t", "tq")):
+    print(f"STAGE {time.time():.0f} scoring, model {i + 1} of 4", flush=True)
     ftr, fva = forward(name)
     H[name] = hits(ftr[pool], fva[pool], 20)
     r[f"knn_{name}"], r[f"knn10_{name}"] = 100 * H[name].mean().item(), 100 * hits(ftr[pool], fva[pool], 10).mean().item()
