@@ -138,6 +138,16 @@ def heartbeat():
         time.sleep(15)
 
 
+def uploader(mode="due"):
+    """hf_upload.py in its own process, so a slow or failed upload never touches the training. "due" runs for as long as the queue does."""
+    while os.path.exists(f"{RUNS}/.hf/config.json"):
+        with open(f"{RUNS}/hf.log", "a") as f:
+            subprocess.run([sys.executable, f"{ROOT}/hf_upload.py", mode], stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        if mode != "due":
+            return
+        time.sleep(60)
+
+
 def worker(gpu, name, gib, tasks, fails):
     while True:
         t = take(tasks)
@@ -175,8 +185,10 @@ if __name__ == "__main__":
     os.makedirs(RUNS, exist_ok=True)
     say(f"phase {phase}, {len(g)} GPU(s): " + ", ".join(f"{i} = {n}, {m:.0f} GiB" for i, n, m in g))
     threading.Thread(target=heartbeat, daemon=True).start()
+    threading.Thread(target=uploader, daemon=True).start()
     th = [threading.Thread(target=worker, args=(*x, tasks, fails)) for fails in [{}] for x in g]
     [t.start() for t in th]
     [t.join() for t in th]
     say("QUEUE DONE" if all(done(j, s) for j, s in tasks) else "QUEUE ENDED" + (f", gave up on: {', '.join(sorted(given_up))}" if given_up else ""))
+    uploader("all")
     sys.exit(bool(given_up))

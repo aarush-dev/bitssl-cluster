@@ -82,6 +82,10 @@ def frame():
     now, out, alive = time.time(), [], queue_alive()
     out.append(c(" BitDINO contrastive runs ", 7) + "  " + time.strftime("%d %b %H:%M:%S") + "   queue: " + (c("running on " + alive, 32) if alive else c("not running (waiting for GPUs? bash slurm.sh status)", 31)))
     out.append("")
+    hf = load(RUNS + "/.hf/status.json")
+    if hf:
+        out[-1:] = [c("Hugging Face: last upload %s ago" % dur(now - hf["t"]), 32) if hf["ok"] else
+                    c("Hugging Face: upload FAILED on %s, see runs/hf.log. No internet there? Run: bash slurm.sh upload auto" % hf["host"], 31), ""]
     table = []
     for j, name in JOBS:
         d = RUNS + "/" + j

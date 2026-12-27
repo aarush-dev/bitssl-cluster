@@ -28,6 +28,16 @@ bash slurm.sh watch           # live dashboard
 
 If Slurm asks for an account: `SLURM_ARGS="-A myaccount" bash slurm.sh start 4`.
 
+## Results on Hugging Face
+
+```bash
+bash slurm.sh upload
+```
+
+Uploads everything in `runs/` to the public repo `<your account>/bitssl-cluster-runs`: scores and logs first, then the checkpoints, and compares the two at the end. The first time it installs the `hf` command and asks for a token with write access. Safe to repeat: only new files are sent. Another repo: `HF_REPO=name/repo bash slurm.sh upload`.
+
+From then on, training uploads by itself at every 10th epoch, every kept checkpoint and every score (within about a minute). An upload that fails never stops the training; the dashboard shows it, and it is tried again. If the GPU machines have no internet, run `bash slurm.sh upload auto` on the login node after `start`.
+
 ## What runs, in this order
 
 | Step | Run | What it is |
