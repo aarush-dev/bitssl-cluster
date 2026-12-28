@@ -32,7 +32,7 @@ submit() {  # job name, GPUs, time, log, what slurm_job.sh should do, more sbatc
 }
 ready() {
   . ./env.sh
-  [ -f bundle/data/train_x80.npy ] && [ -f bundle/teacher_v3_fp.pt ] && [ -f bundle/init/lejepa-ternary-alone/ckpt.pt ] || { echo "Downloads are incomplete. Run: bash slurm.sh setup"; exit 1; }
+  [ -f bundle/data/train_x80.npy ] && [ -f bundle/teacher_v3_fp.pt ] || { echo "Downloads are incomplete. Run: bash slurm.sh setup"; exit 1; }
 }
 hf_setup() {  # the hf command and the login, once
   . ./env.sh
