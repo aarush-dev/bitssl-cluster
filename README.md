@@ -17,8 +17,8 @@ It sets up, checks a GPU, tests, starts training on 4 GPUs and opens the dashboa
 The method: a ternary student starts from the finished full-precision weights, copies that model for 50 epochs, then learns from its own running average ("the switch").
 
 ```bash
-# everything in one go; the overfitting test waits for the training to end
-git pull && bash slurm.sh setup && bash slurm.sh start 4 dinov3-check lejepa-check && bash slurm.sh overfit && bash slurm.sh watch
+# everything in one go on a machine with 8 GPUs, about 7.5 hours
+git pull && bash slurm.sh setup && bash slurm.sh start 8 dinov3-check lejepa-check && bash slurm.sh watch
 
 # or one by one
 git pull

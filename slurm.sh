@@ -23,8 +23,11 @@ cd "$(dirname "$0")"
 TIME="${TIME:-12:00:00}"; PART="${PART:-gpu}"; NAME="${NAME:-bitssl}"
 mkdir -p runs
 submit() {  # job name, GPUs, time, log, what slurm_job.sh should do, more sbatch options
-  local n=$1 g=$2 t=$3 log=$4 do=$5; shift 5
-  sbatch -p "$PART" $SLURM_ARGS -J "$n" --nodes=1 --ntasks=1 --gres=gpu:"$g" --cpus-per-task=$((g * 16)) --mem=$((g * 64))G \
+  local n=$1 g=$2 t=$3 log=$4 do=$5 c m x; shift 5
+  c=$((g * 16)); m=$((g * 64))   # never more than the partition's biggest machine has (memory: 90% of it)
+  x="$(sinfo -h -N -p "$PART" -o %c 2>/dev/null | sort -n | tail -1)"; [[ "$x" =~ ^[0-9]+$ ]] && [ "$x" -lt "$c" ] && c=$x
+  x="$(sinfo -h -N -p "$PART" -o %m 2>/dev/null | sort -n | tail -1)"; [[ "$x" =~ ^[0-9]+$ ]] && [ $((x * 9 / 10240)) -lt "$m" ] && m=$((x * 9 / 10240))
+  sbatch -p "$PART" $SLURM_ARGS -J "$n" --nodes=1 --ntasks=1 --gres=gpu:"$g" --cpus-per-task="$c" --mem="${m}G" \
     --time="$t" --output="$PWD/runs/$log" --chdir="$PWD" --export=ALL,DO="$do" "$@" "${SCRIPT:-slurm_job.sh}"
 }
 ready() {
