@@ -2,11 +2,12 @@
 # Everything goes through this script. Run it on the login node; it asks Slurm for the GPUs. You never call sbatch or srun yourself.
 #   bash slurm.sh all [GPUs]          EVERYTHING in order: setup, gpu, test, start, watch. Stops at the first problem; run it again to
 #                                     continue, finished steps are skipped. Default: 4 GPUs
-#   bash slurm.sh setup               download and install (login node, needs internet, about 13 GB, safe to repeat)
+#   bash slurm.sh setup               download and install (login node, needs internet, about 14 GB, safe to repeat)
 #   bash slurm.sh gpu                 can a job use a GPU? (seconds)
 #   bash slurm.sh test                job: real training steps on one GPU, estimates the hours (about 20 min)
+#   bash slurm.sh overfit             job, one GPU: the small overfitting test, src/overfit.py (downloads its data first)
 #   bash slurm.sh list                every experiment: its name, whether it is finished, what it is
-#   bash slurm.sh start GPUs NAME...  train these experiments, e.g.: bash slurm.sh start 2 dinov3-two-step contrastive-ours-both
+#   bash slurm.sh start GPUs NAME...  train these experiments or groups, e.g.: bash slurm.sh start 4 dinov3-check lejepa-check
 #                                     Finished ones are skipped, half-finished ones continue. No name: everything unfinished
 #   bash slurm.sh watch               live dashboard, Ctrl+C closes only the dashboard
 #   bash slurm.sh status              waiting or running?
@@ -23,11 +24,11 @@ mkdir -p runs
 submit() {  # job name, GPUs, time, log, what slurm_job.sh should do, more sbatch options
   local n=$1 g=$2 t=$3 log=$4 do=$5; shift 5
   sbatch -p "$PART" $SLURM_ARGS -J "$n" --nodes=1 --ntasks=1 --gres=gpu:"$g" --cpus-per-task=$((g * 16)) --mem=$((g * 64))G \
-    --time="$t" --output="$PWD/runs/$log" --chdir="$PWD" --export=ALL,DO="$do" "$@" slurm_job.sh
+    --time="$t" --output="$PWD/runs/$log" --chdir="$PWD" --export=ALL,DO="$do" "$@" "${SCRIPT:-slurm_job.sh}"
 }
 ready() {
   . ./env.sh
-  [ -f bundle/data/train_x80.npy ] && [ -f bundle/teacher_v3_fp.pt ] || { echo "Downloads are incomplete. Run: bash slurm.sh setup"; exit 1; }
+  [ -f bundle/data/train_x80.npy ] && [ -f bundle/teacher_v3_fp.pt ] && [ -f bundle/init/lejepa-ternary-alone/ckpt.pt ] || { echo "Downloads are incomplete. Run: bash slurm.sh setup"; exit 1; }
 }
 hf_setup() {  # the hf command and the login, once
   . ./env.sh
@@ -48,7 +49,7 @@ case "${1:-}" in
     step 2 "Can a job use a GPU? (waits for a free one)"
     bash slurm.sh gpu || fail "2, GPU check"
     step 3 "Real training steps on one GPU (about 20 min, once it has a GPU)"
-    if grep -q "TEST PASSED" runs/test.log 2>/dev/null; then echo "Passed before, skipped."; else
+    if grep -q "TEST PASSED.*lejepa-check" runs/test.log 2>/dev/null; then echo "Passed before, skipped."; else
       . ./env.sh; : > runs/test.log
       tail -n +1 -f runs/test.log & T=$!
       trap 'kill $T 2>/dev/null' EXIT
@@ -68,7 +69,7 @@ case "${1:-}" in
     echo "Follow it: bash slurm.sh log    (Ctrl+C stops only the display)" ;;
   start)
     ready
-    N="${2:-4}"; [[ "$N" =~ ^[0-9]+$ ]] || { echo "First the number of GPUs, then the names: bash slurm.sh start 2 dinov3-two-step"; exit 1; }
+    N="${2:-4}"; [[ "$N" =~ ^[0-9]+$ ]] || { echo "First the number of GPUs, then the names: bash slurm.sh start 4 dinov3-check"; exit 1; }
     JOBS="${JOBS:-$([ "$N" -ge 3 ] && echo 2 || echo 4)}"
     if [ -n "$(squeue -h -u "$USER" -n $NAME)" ]; then echo "Already queued or running:"; squeue -u "$USER" -n $NAME; exit 1; fi
     [ -f runs/.hf/config.json ] || { [ -t 0 ] && hf_setup; } || echo "Training WITHOUT uploads to Hugging Face. To turn them on: bash slurm.sh upload"
@@ -80,17 +81,23 @@ case "${1:-}" in
     done
     [ ! -f runs/.hf/config.json ] || uploads
     echo; echo "$JOBS jobs queued; they run one after another past the time limit. Watch: bash slurm.sh watch" ;;
+  overfit)
+    . ./env.sh
+    bash overfit_setup.sh || exit 1
+    export PY
+    SCRIPT='--wrap=cd src && exec "$PY" -u overfit.py' submit bitssl-overfit 1 "$TIME" overfit.log overfit || exit 1
+    echo "Follow it: tail -f runs/overfit.log" ;;
   watch)  exec python3 dash.py ;;
-  status) squeue -u "$USER" -n $NAME,bitssl-test -o "%.10i %.12j %.9P %.10T %.10M %.10l %R" ;;
+  status) squeue -u "$USER" -n $NAME,bitssl-test,bitssl-overfit -o "%.10i %.12j %.9P %.10T %.10M %.10l %R" ;;
   list)   exec python3 dash.py --list ;;
   log)    D="$(python3 -c 'import json,sys; print({e["name"]: e["folder"] for e in json.load(open("experiments.json"))}.get(sys.argv[1], sys.argv[1]))' "${2:-}")"
           F="${D:+runs/$D/train.log}"; F="${F:-$(ls -t runs/*.log 2>/dev/null | head -1)}"
           [ -f "$F" ] || { echo "No log yet."; exit 1; }; echo "== $F"; exec tail -n 40 -f "$F" ;;
-  stop)   scancel -u "$USER" -n $NAME,bitssl-test; echo "Stopped. Continue with: bash slurm.sh start" ;;
+  stop)   scancel -u "$USER" -n $NAME,bitssl-test,bitssl-overfit; echo "Stopped. Continue with: bash slurm.sh start" ;;
   upload)
     hf_setup || exit 1
     [ "${2:-}" = auto ] || exec "$PY" hf_upload.py all
     uploads; echo "Uploading in the background until the training jobs end. Log: runs/hf.log" ;;
   pack)   F="results_$(date +%Y%m%d_%H%M).tar.gz"; tar -czf "$F" --exclude='*.pt' --exclude='*.part' --exclude=lock --exclude=.hf runs && ls -lh "$F" ;;
-  *) sed -n '2,19p' "$0" ;;
+  *) sed -n '2,20p' "$0" ;;
 esac

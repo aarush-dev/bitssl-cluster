@@ -2,7 +2,9 @@
 
 The experiments, their names and what they are: experiments.json. Training saves every epoch, so a killed or timed-out job continues
 where it stopped, and a finished experiment is never trained again. Doesn't use nvidia-smi.
-    python run.py NAME+NAME...          train these
+In the flags of experiments.json, TEACHER is the finished dinov3-fp-alone and @NAME:EPOCH the checkpoint another experiment keeps at that
+epoch: the run waits for it, and is given up if that experiment is.
+    python run.py NAME+NAME...          train these (names of experiments or groups)
     python run.py --plan [NAME ...]     only say what would run
 """
 import fcntl, json, os, shutil, subprocess, sys, threading, time, urllib.error, urllib.request
@@ -11,16 +13,32 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC, RUNS, INIT = f"{ROOT}/src", f"{ROOT}/runs", f"{ROOT}/bundle/init"
 EXP = json.load(open(f"{ROOT}/experiments.json"))
 NAME = {e["folder"]: e["name"] for e in EXP}   # folders in runs/ keep their first names, so nothing finished is ever trained again
-JOBS = {e["folder"]: (e["flags"], e["about"]) for e in EXP}
+JOBS = {e["folder"]: e for e in EXP}
+FOLDER = {e["name"]: e["folder"] for e in EXP}
+SOURCE = {e["folder"]: [(FOLDER[n], int(ep)) for x in e["flags"].split() if x[0] == "@" for n, ep in [x[1:].split(":")]] for e in EXP}   # what it waits for
+assert all(ep in JOBS[g]["stops"] for s in SOURCE.values() for g, ep in s), "an experiment waits for a checkpoint that is never kept"
 HF_RUNS = "aarush22/bitssl-cluster-runs"
 
 
-def tasks_for(names):
-    """[(folder, stop)] of these experiments: every one to its first stop, then to its second..."""
-    old = dict(new=["dinov3-two-step", "contrastive-ours-both"], all=[e["name"] for e in EXP])   # words from before the names
+def chosen(names):
+    """The folders of these experiments and groups."""
+    old = dict(new=["dinov3-two-step", "contrastive-ours-both"])   # a word from before the names
     names = [n for x in names for n in old.get(x, [x])]
-    e = [x for n in names for x in EXP if x["name"] == n]
-    return [(x["folder"], x["stops"][k]) for k in range(3) for x in e if k < len(x["stops"])]
+    return list(dict.fromkeys(e["folder"] for n in names for e in EXP if n in ("all", e["name"], e.get("group"))))
+
+
+def tasks_for(names):
+    """[(folder, stop)] of these experiments. First what other runs wait for, then the one with the most epochs left (with the runs that wait
+    for it), so equally long experiments all go to their first stop, then to their second..."""
+    jobs = [f for f in chosen(names) if "finished" not in JOBS[f]]
+    first = {f: epoch_done(f"{RUNS}/{f}") or epoch_done(f"{INIT}/{f}") or (SOURCE[f][0][1] if "--branch" in JOBS[f]["flags"] else 0) for f in jobs}
+
+    def order(f, stop):
+        """(does nothing wait for this step?, minus the epochs from its start to the end of the longest chain)"""
+        at = max([first[f]] + [s for s in JOBS[f]["stops"] if s < stop])
+        after = [at - ep + order(g, JOBS[g]["stops"][0])[1] for g in jobs for h, ep in SOURCE[g] if h == f and ep >= stop]
+        return not after, min([at - JOBS[f]["stops"][-1], *after])
+    return sorted([(f, s) for f in jobs for s in JOBS[f]["stops"]], key=lambda t: order(*t))
 
 
 MAX_FAILS = 3
@@ -51,7 +69,7 @@ def done(job, stop):
 
 def state(job, **kw):
     with open(f"{RUNS}/{job}/state.tmp", "w") as f:
-        json.dump(dict(kw, desc=JOBS[job][1], t=time.time(), host=os.uname().nodename), f)
+        json.dump(dict(kw, desc=JOBS[job]["about"], t=time.time(), host=os.uname().nodename), f)
     os.replace(f"{RUNS}/{job}/state.tmp", f"{RUNS}/{job}/state.json")
 
 
@@ -78,27 +96,38 @@ def epoch_done(d):
         return 0
 
 
+def path(x):
+    """A flag's value, with TEACHER and @NAME:EPOCH as files."""
+    if x[0] == "@":
+        name, ep = x[1:].split(":")
+        return f"{RUNS}/{FOLDER[name]}/ckpt_ep{ep}.pt"
+    return f"{ROOT}/bundle/teacher_v3_fp.pt" if x == "TEACHER" else x
+
+
 def do(job, stop, gpu, gib):
     """One job up to epoch stop: train, keep a copy of the checkpoint, score it. True if it worked."""
-    d = f"{RUNS}/{job}"
+    d, script = f"{RUNS}/{job}", JOBS[job].get("script", "dino_train.py")
     if not os.path.exists(f"{d}/ckpt.pt") and os.path.isdir(f"{INIT}/{job}"):   # continued runs: checkpoint last, so a cut copy is redone
         for f in ("args.json", "log.jsonl", "ckpt.pt"):
             shutil.copy(f"{INIT}/{job}/{f}", f"{d}/{f}.part")
             os.replace(f"{d}/{f}.part", f"{d}/{f}")
     keep, log = f"{d}/ckpt_ep{stop}.pt", f"{d}/train.log"
     if not os.path.exists(keep):
-        flags = [f"{ROOT}/bundle/teacher_v3_fp.pt" if x == "TEACHER" else x for x in JOBS[job][0].split()]
-        if "--low_mem" not in flags and (gib < 60 or os.path.exists(f"{d}/low_mem")):
+        flags = [path(x) for x in JOBS[job]["flags"].split()]
+        if script == "dino_train.py" and "--low_mem" not in flags and (gib < 60 or os.path.exists(f"{d}/low_mem")):
             flags += ["--low_mem", "1"]
         state(job, status="training", stop=stop, gpu=gpu)
         if not (epoch_done(d) >= stop and os.path.exists(f"{d}/DONE")):   # DONE is written after the last checkpoint is saved
             if os.path.exists(f"{d}/DONE"):
                 os.remove(f"{d}/DONE")
-            rc = sh([sys.executable, "dino_train.py", "--arm", d, *flags, "--skip0", "1", "--stop_ep", str(stop), "--desc", JOBS[job][1]], log, gpu)
+            rc = sh([sys.executable, script, "--arm", d, *flags, "--skip0", "1", "--stop_ep", str(stop), "--desc", JOBS[job]["about"]], log, gpu)
             if rc:
-                if "out of memory" in tail(log).lower():
+                if script == "dino_train.py" and "out of memory" in tail(log).lower():
                     open(f"{d}/low_mem", "w").close()
                     say(f"{NAME[job]}: out of GPU memory, using the low-memory mode from now on")
+                return False
+            if epoch_done(d) < stop:   # LeJEPA ends early when the model has collapsed
+                say(f"{NAME[job]}: training ended at epoch {epoch_done(d)}, before epoch {stop}")
                 return False
         shutil.copy(f"{d}/ckpt.pt", keep + ".part")
         os.replace(keep + ".part", keep)
@@ -106,11 +135,36 @@ def do(job, stop, gpu, gib):
     return sh([sys.executable, "probe.py", "--arm", f"{d}/probe_ep{stop}", "--run", d, "--ckpt", keep, "--gpu", "1"], log, gpu) == 0 and done(job, stop)
 
 
+def missing(job):
+    """[(folder, epoch)] of the checkpoints it needs that aren't here. A branched run needs its source only until it has its own."""
+    if "--branch" in JOBS[job]["flags"] and os.path.exists(f"{RUNS}/{job}/ckpt.pt"):
+        return []
+    return [(g, ep) for g, ep in SOURCE[job] if not os.path.exists(f"{RUNS}/{g}/ckpt_ep{ep}.pt")]
+
+
+told = set()
+
+
+def waits(job, stop, tasks):
+    """True while it can't start because of another experiment. Gives it up if that one gave up or won't be trained."""
+    for g, ep in missing(job):
+        lost = g in given_up or done(g, ep) or (g, ep) not in tasks
+        if lost or job not in told:
+            say(f"{NAME[job]} " + (f"given up: there is no epoch-{ep} checkpoint of {NAME[g]}" if lost else f"waits for {NAME[g]} to reach epoch {ep}"))
+            os.makedirs(f"{RUNS}/{job}", exist_ok=True)
+            state(job, status="failed" if lost else "waiting", stop=stop)
+            told.add(job)
+        if lost:
+            given_up.add(job)
+        return True
+    return False
+
+
 def take(tasks):
     """The first task that can run now, with its lock held; None if there is none."""
     with mutex:
         for job, stop in tasks:
-            if job in running or job in given_up or done(job, stop) or any(not done(j, s) for j, s in tasks if j == job and s < stop):
+            if job in running or job in given_up or done(job, stop) or any(not done(j, s) for j, s in tasks if j == job and s < stop) or waits(job, stop, tasks):
                 continue
             os.makedirs(f"{RUNS}/{job}", exist_ok=True)
             f = open(f"{RUNS}/{job}/lock", "w")
@@ -192,28 +246,44 @@ def on_hf(folder):
 def plan(names):
     """For slurm.sh start: checks the names, leaves out what is finished here or on Hugging Face, prints the rest for the job."""
     known, note = [e["name"] for e in EXP], lambda *a: print(*a, file=sys.stderr)
-    wrong = [n for n in names if n not in known + ["new", "all"]]
+    groups = list(dict.fromkeys(e["group"] for e in EXP if "group" in e))
+    wrong = [n for n in names if n not in known + groups + ["new", "all"]]
     if wrong:
-        sys.exit(f"No experiment called {', '.join(wrong)}. The names:\n  " + "\n  ".join(known))
+        sys.exit(f"No experiment called {', '.join(wrong)}. The names:\n  " + "\n  ".join(known) + "\nGroups:\n  " + "\n  ".join(groups))
     go, unchecked = [], False
-    for f in dict.fromkeys(f for f, _ in tasks_for(names or ["all"])):
-        stops, ep, hf = [s for g, s in tasks_for([NAME[f]])], epoch_done(f"{RUNS}/{f}"), []
+    for f in chosen(names or ["all"]):
+        stops, ep, hf, saved = JOBS[f]["stops"], epoch_done(f"{RUNS}/{f}"), [], epoch_done(f"{INIT}/{f}")
+        if "finished" in JOBS[f]:
+            note(f"  SKIP   {NAME[f]:<26} already finished, its results are on Hugging Face: {JOBS[f]['finished']}")
+            continue
         here = all(done(f, s) for s in stops)
         if not here and not ep:   # nothing on this machine: was it run somewhere else?
             hf = on_hf(f)
             unchecked |= hf is None
         if here or hf and f"probe_ep{stops[-1]}" in hf:
             note(f"  SKIP   {NAME[f]:<26} already finished" + ("" if here else ", its results are on Hugging Face"))
-        elif hf:
+        elif hf and "ckpt.pt" in hf:   # a run that only waited or failed at once has left a state file there
             note(f"  SKIP   {NAME[f]:<26} already started on another machine: Hugging Face has part of it")
         else:
-            note(f"  RUN    {NAME[f]:<26} " + (f"continues from epoch {ep}" if ep else "starts" + (" from the epoch-20 checkpoint" if f == "f-ours-both" else "")) + f", to epoch {stops[-1]}")
-            go.append(NAME[f])
+            after = "".join(f", after {NAME[g]} reaches epoch {e}" for g, e in missing(f))
+            note(f"  RUN    {NAME[f]:<26} " + (f"continues from epoch {ep}" if ep else f"starts from the saved epoch-{saved} checkpoint" if saved else "starts") + f", to epoch {stops[-1]}{after}")
+            go.append(f)
     if unchecked:
         note("  (couldn't reach Hugging Face, so only this folder was checked for finished runs)")
+    for f in list(go):   # sources stand before the runs that wait for them in experiments.json, so one pass is enough
+        for g, e in missing(f):
+            if g in go and not done(g, e):
+                continue
+            t = (f"{NAME[f]} needs the epoch-{e} checkpoint of {NAME[g]}, and {NAME[g]} is neither finished here nor part of this start.\n"
+                 f"Start both: bash slurm.sh start 1 {NAME[g]} {NAME[f]}\nOr, if you have that checkpoint, put it at runs/{g}/ckpt_ep{e}.pt")
+            if names:
+                sys.exit(t)
+            note(f"  LATER  {t}")
+            go.remove(f)
+            break
     if not go:
         sys.exit("Nothing to run.")
-    print("+".join(go))
+    print("+".join(NAME[f] for f in go))
 
 
 if __name__ == "__main__":
@@ -223,7 +293,7 @@ if __name__ == "__main__":
     names = (sys.argv[1] if len(sys.argv) > 1 else "all").split("+")
     tasks, g = tasks_for(names), gpus()
     if not tasks:
-        sys.exit(f"no such experiment: {names}")
+        sys.exit(f"nothing to train: {names}")
     os.makedirs(RUNS, exist_ok=True)
     say(f"{', '.join(names)}, {len(g)} GPU(s): " + ", ".join(f"{i} = {n}, {m:.0f} GiB" for i, n, m in g))
     threading.Thread(target=heartbeat, daemon=True).start()

@@ -147,16 +147,16 @@ def main(mode):
     if small:   # first, so the scores are safe within seconds
         say(f"uploading scores and logs: {len(small)} files")
         upload(api, repo, small, now, "scores and logs: " + ", ".join(runs))
-    for r in runs:
+    for r in runs + ["overfit"] * (mode == "all" and os.path.isdir(f"{RUNS}/overfit")):   # overfit: slurm.sh overfit, no training log
         big = [f for f in new if f.endswith(".pt") and f.startswith(r + "/")]
         if big:
             say(f"uploading {r}: {len(big)} files, {sum(now[f][0] for f in big) / 1e9:.1f} GB")
-            upload(api, repo, big, now, f"{r}: checkpoints" + (f", epoch {steps[r][0]}" if steps[r] else ""))
-        if steps[r]:
+            upload(api, repo, big, now, f"{r}: checkpoints" + (f", epoch {steps[r][0]}" if steps.get(r) else ""))
+        if steps.get(r):
             done = load(f"{HF}/steps.json", {})
             done[r] = steps[r]
             save(f"{HF}/steps.json", done)
-        say(f"{r} uploaded" + (f", epoch {steps[r][0]}" if steps[r] else ""))
+        say(f"{r} uploaded" + (f", epoch {steps[r][0]}" if steps.get(r) else ""))
     if mode == "all":
         there = {f.path: f.size for f in api.list_repo_tree(repo, recursive=True) if hasattr(f, "size")}
         bad = [f for f in now if f not in there or f.endswith(".pt") and there[f] != now[f][0]]

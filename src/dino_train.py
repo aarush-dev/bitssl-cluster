@@ -4,6 +4,10 @@ Changes from BitDINO, nothing else: run folder = --arm (relative to bitssl/), st
   LC      EMA of the latent weights, forward on them clamped to the ternary range [-s, s] (s = absmean scale)
   --tckpt a frozen, separately trained full-precision DINO network (its EMA teacher and center) as the teacher:
           full-precision forward with full-precision activations, no EMA update (distillation baseline). Also with --recipe v3
+          --init_tckpt 1: the student starts from that network's weights
+  --init_from C  a new run, student and EMA teacher start from C's final model (its EMA teacher), no frozen network
+  --branch C     a run without its own checkpoint goes on from C (student, optimizer, epoch, RNG); its EMA teacher starts as a copy
+          of the student. After a --tckpt run: the switch from copying the frozen network to learning from its own average
 
 BitDINO pilot: DINO self-supervised ViT trained from scratch with ternary or binary weights.
 
@@ -105,6 +109,9 @@ p.add_argument("--arm", required=True)
 p.add_argument("--bits", choices=["fp", "t", "b"], required=True)
 p.add_argument("--teacher", choices=["LF", "LT", "SF", "LK", "LC"], default="LF")
 p.add_argument("--tckpt", default="", help="frozen full-precision DINO checkpoint used as the teacher (no EMA)")
+p.add_argument("--init_tckpt", type=int, default=0, help="1 = the student starts from --tckpt's weights (backbone and heads), not from random ones")
+p.add_argument("--init_from", default="", help="a new run whose student and running-average teacher start from this checkpoint's final model (its teacher); no frozen model")
+p.add_argument("--branch", default="", help="a new run that goes on from this checkpoint (student, optimizer, epoch, random state) with a copy of the student as its running-average teacher; a resumed run ignores it")
 p.add_argument("--desc", default="", help="plain-words run description for the dashboard")
 p.add_argument("--tbits", type=int, default=4, help="teacher weight bits for LK (per-output-channel absmax)")
 p.add_argument("--seed", type=int, default=0)
@@ -210,6 +217,7 @@ assert args.own_teacher or not args.fp_lora or (args.bits == "fp" and args.teach
 assert not args.twin or (args.bits == "fp" and args.teacher == "LF" and not (args.tround or args.dual or args.pq or args.split)), "--twin: --bits fp alone"
 assert not args.pass_views or (args.own_teacher and not (args.dis_weight or args.cross or args.alt or args.line)), "--pass_views: --own_teacher, two passes, no --dis_weight, --cross, --alt, --line"
 assert not args.low_mem or not (args.route or args.alt or args.line or args.seq or args.cross or args.dis_weight or args.tq_coarse or args.qpull or args.twin), "--low_mem: the plain one- or two-pass step"
+assert not (args.init_from or args.branch) or not (args.tckpt or args.init_from and args.branch or args.twin or args.xnce), "--init_from / --branch: one of them, without --tckpt, --twin, --xnce"
 assert args.stem != "hmlp" or (args.patch == 8 and not args.fullq), "--stem hmlp: patch 8, no --fullq"
 
 torch.manual_seed(args.seed)
@@ -787,6 +795,14 @@ if args.tckpt:  # frozen full-precision teacher: its own weights, full-precision
     teacher.load_state_dict(torch.load(args.tckpt, map_location=dev)["teacher"])
     TMODE = "fp"
     set_bits(teacher, "fp", False)
+assert args.tckpt or not args.init_tckpt, "--init_tckpt needs --tckpt"
+if args.init_tckpt:   # the usual recipe for low-bit transformers; same RNG stream as the random start
+    student.load_state_dict(teacher.state_dict())
+    print("student starts from the teacher's weights", flush=True)
+if args.init_from:   # same RNG stream as the random start
+    teacher.load_state_dict(torch.load(args.init_from, map_location=dev)["teacher"])
+    student.load_state_dict(teacher.state_dict())
+    print("student and teacher start from", args.init_from, flush=True)
 
 if args.twin:   # the separate ternary network, before the student's flags are set
     student_t, teacher_t = copy.deepcopy(student), copy.deepcopy(teacher)
@@ -1182,8 +1198,11 @@ CK = f"{RUN}/ckpt.pt"
 start_ep = 0
 if not os.path.exists(CK) and args.tckpt:
     centerv = torch.load(args.tckpt, map_location=dev)["center"]
-if os.path.exists(CK):
-    ck = torch.load(CK, map_location=dev)
+NEW = not os.path.exists(CK)
+if not NEW or args.branch:
+    ck = torch.load(args.branch if NEW else CK, map_location=dev)
+    if NEW:   # the switch: from here on the student learns from its own running average
+        ck["teacher"] = ck["student"]
     student.load_state_dict(ck["student"])
     teacher.load_state_dict(ck["teacher"])
     opt.load_state_dict(ck["opt"])
@@ -1196,12 +1215,12 @@ if os.path.exists(CK):
     start_ep = ck["epoch"] + 1
     torch.set_rng_state(ck["rng"].cpu())  # map_location moved these to the GPU; RNG states must be CPU byte tensors
     torch.cuda.set_rng_state(ck["cuda_rng"].cpu())
-    print("resumed at epoch", start_ep, flush=True)
+    print(f"branched from {args.branch} at epoch" if NEW else "resumed at epoch", start_ep, flush=True)
 assert WS == 1 or start_ep == 0, "several GPUs: no resume"
 if WS > 1:
     for q in (*student.parameters(), *teacher.parameters()):
         dist.broadcast(q.data, 0)
-if start_ep == 0:
+if NEW:
     with open(f"{RUN}/args.json", "w") as f:
         json.dump(dict(vars(args), train_dropped_dups=ndup), f, indent=1)
 logf = open(f"{RUN}/log.jsonl", "a")
@@ -1348,7 +1367,7 @@ if V3:   # masks on the CPU in a worker process, as the official data loader's c
     mask_pool = multiprocessing.get_context("fork").Pool(1)
     LR3 = args.lr * args.bs / 256 if V3S else args.lr * 4 * math.sqrt(args.bs / 1024)   # v3s: v1 rule; v3: configs/config.py sqrt_wrt_1024
     W3, TW3 = args.warmup * IPE, round(0.3 * args.epochs) * IPE   # warmup_epochs 10; warmup_teacher_temp_epochs 30
-for ep in range(start_ep, args.epochs):
+for ep in range(start_ep, min(args.epochs, args.stop_ep or args.epochs)):   # nothing to do if a kill came between the last checkpoint and DONE
     t0 = time.time()
     quantized = QUANTIZED or args.own_teacher
     if args.switch_ep and ep == args.switch_ep:  # rounded teacher hands over to full precision

@@ -2,7 +2,7 @@
 
 One set of weights trained as a full-precision and a ternary ViT-S/8 on ImageNet-100 at 64 px. Everything goes through `slurm.sh`, run on the login node. The GPU machines need no internet and no `nvidia-smi`.
 
-**Status:** the queue was only tried with fake training. `bash slurm.sh test` is the first real run of the contrastive baselines, so don't skip it.
+**Status:** the first 11 experiments are finished. For the new ones (`dinov3-check`, `lejepa-check`) the queue was tried with fake training and the trainers with small batches. `bash slurm.sh test` runs their first full-size steps, so don't skip it.
 
 ## One command
 
@@ -12,11 +12,42 @@ git clone https://github.com/aarush-dev/bitssl-cluster.git && cd bitssl-cluster 
 
 It sets up, checks a GPU, tests, starts training on 4 GPUs and opens the dashboard. It stops at the first problem; run `bash slurm.sh all 4` again to continue.
 
+## The new runs: does the switch help, and why? (2026-12-28)
+
+The method: a ternary student starts from the finished full-precision weights, copies that model for 50 epochs, then learns from its own running average ("the switch").
+
+```bash
+git pull
+bash slurm.sh setup                                # adds the two saved LeJEPA checkpoints, 0.6 GB; the rest is skipped
+bash slurm.sh test                                 # job, about 20 min: real steps of every new kind, and the hours
+bash slurm.sh start 4 dinov3-check lejepa-check    # both groups
+bash slurm.sh overfit                              # AFTER the training has ended: the overfitting test, one GPU
+```
+
+Start both groups together: some runs wait for another run's checkpoint, and the other group fills the GPUs meanwhile. `lejepa-check` alone keeps only 2 GPUs busy at first. Give `start` the same names again after a stop.
+
+| Group `dinov3-check` | Question |
+|---|---|
+| `dinov3-no-copying` | Is copying needed at all, or is the full-precision start plus the student's own average enough? |
+| `dinov3-fp-copying`, `dinov3-fp-switch` | Does the switch help a full-precision student just as much? Then it is not about ternary weights |
+| `dinov3-common-lowrate`, `dinov3-switch-lowrate` | Does the switch still help when a 10x lower rate keeps more of the full-precision start? |
+| `dinov3-fp-alone-200`, `dinov3-ternary-alone-200` | Does plain training for 200 epochs, as long as the full-precision model and the student together, do as well? |
+
+| Group `lejepa-check` | Question |
+|---|---|
+| `lejepa-fp-alone`, `lejepa-ternary-alone` | The two baselines, continued from their saved epoch-30 checkpoints |
+| `lejepa-common-recipe`, `lejepa-switch` | Does the switch work for a method without a teacher? After epoch 50 the student goes on with its own LeJEPA loss |
+| `lejepa-no-copying` | The full-precision start with LeJEPA's own loss from the beginning, no copying |
+
+Compare a switch run with the run it left at epoch 50, both at epoch 100. `dinov3-common-recipe` is finished (it ran elsewhere) and is never started here.
+
+Time on the A100s: `dinov3-check` about 29 GPU-hours, from the 132 s per epoch of the finished DINOv3 runs, scoring included. `lejepa-check` roughly 6 to 13, a guess until `bash slurm.sh test` has timed it. Both on 4 GPUs: about 9 to 11 hours, so one 12-hour job may not be quite enough; `start` queues two.
+
 ## Or step by step
 
 ```bash
 git clone https://github.com/aarush-dev/bitssl-cluster.git && cd bitssl-cluster
-bash slurm.sh setup           # download and install, about 13 GB
+bash slurm.sh setup           # download and install, about 14 GB
 bash slurm.sh gpu             # can a job use a GPU?
 bash slurm.sh test            # job: real steps on one GPU, about 20 min
 bash slurm.sh log             # follow it, wait for TEST PASSED
@@ -59,7 +90,9 @@ bash slurm.sh start 2 dinov3-two-step contrastive-ours-both
 | `contrastive-fp-alone` | DINO + contrastive loss, full-precision model trained alone | `c-fp-alone` |
 | `contrastive-ternary-alone` | DINO + contrastive loss, ternary model trained alone | `d-ternary-alone` |
 
-A finished experiment is never trained again: `start` looks in `runs/` and on Hugging Face, and says what it skips. A half-finished one continues from its last epoch. Folders keep their first names for that reason.
+The groups `dinov3-check` and `lejepa-check` are described above; a group name starts all of its experiments.
+
+A finished experiment is never trained again: `start` looks in `runs/` and on Hugging Face, and says what it skips. A half-finished one continues from its last epoch. Folders keep their first names for that reason. A run that needs another run's checkpoint waits for it, and is given up if that run is.
 
 ## The check at epoch 20
 
@@ -77,6 +110,6 @@ The four `contrastive-` runs of 2026-12-26, by folder (`a` = `contrastive-ours-c
 | A job stays `PENDING` | `bash slurm.sh status` shows why. `QOS...` or `Assoc...Limit`: ask for fewer GPUs |
 | Out of GPU memory | It switches to the low-memory mode by itself and retries. Cards under 60 GB use that mode from the start |
 | A run says `failed` | `bash slurm.sh log NAME`, fix it, `bash slurm.sh start 1 NAME` |
-| `Disk quota exceeded` | Move the folder to a bigger disk: about 45 GB in total |
+| `Disk quota exceeded` | Move the folder to a bigger disk: about 45 GB for the first experiments, 32 GB more for the two new groups |
 
-`src/dino_train.py` has every option documented at the top.
+`src/dino_train.py` (DINO, DINOv3) and `src/train.py` (LeJEPA) have every option documented at the top.

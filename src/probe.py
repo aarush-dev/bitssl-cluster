@@ -1,6 +1,6 @@
 """k-NN (k = 10, 20) and linear probe of every forward in a checkpoint. Runs the training script's own setup up to its resume section.
 Run from src/:  python probe.py --arm <output folder> --run <run folder> --gpu 1
-Forwards: s full-precision student, sq student made ternary, t full-precision teacher, tq teacher made ternary."""
+Forwards: s full-precision student, sq student made ternary, t full-precision teacher, tq teacher made ternary (LeJEPA has no teacher)."""
 import argparse, json, math, os, re, shutil, sys, tempfile, time
 
 GPU = "--gpu" in sys.argv and sys.argv[sys.argv.index("--gpu") + 1] == "1"
@@ -32,14 +32,17 @@ src = open(script).read()
 known = set(re.findall(r'"--(\w+)"', src))
 argv = [script, "--arm", f"{tmp}/x", "--compile", "0"]
 for k, v in run_args.items():
-    if k in known and k not in ("arm", "desc", "compile") and v not in (None, ""):
+    # the last four only name checkpoints to start from or copy; everything scored is in this run's own checkpoint
+    if k in known and k not in ("arm", "desc", "compile", "tckpt", "init_tckpt", "init_from", "branch") and v not in (None, ""):
         argv += [f"--{k}", str(v)]
 sys.argv = argv
 ns = {"__name__": "__main__", "__file__": os.path.abspath(script)}
 exec(compile(cpu(src.split("# ---------------- resume")[0]), script, "exec"), ns)
 
 ck = torch.load(a.ckpt or f"{a.run}/ckpt.pt", map_location="cuda" if GPU else "cpu")
-ns["teacher"].load_state_dict(ck["teacher"])
+NAMES = ("s", "sq", "t", "tq") if ns["teacher"] is not None else ("s", "sq")
+if ns["teacher"] is not None:
+    ns["teacher"].load_state_dict(ck["teacher"])
 ns["student" if DINO else "model"].load_state_dict(ck["student" if DINO else "model"])
 TWIN = DINO and run_args.get("twin")
 if TWIN:   # two networks: the ternary model is the separate ternary student and its EMA, not the full-precision net made ternary
@@ -80,8 +83,8 @@ def hits(ftr, fva, k, T=0.07):
 pool = "cls" if DINO else ns["M"].POOL
 n = Yva.shape[0]
 r, H = dict(epoch=ck["epoch"] + 1, n_val=n), {}
-for i, name in enumerate(("s", "sq", "t", "tq")):
-    print(f"STAGE {time.time():.0f} scoring, model {i + 1} of 4", flush=True)
+for i, name in enumerate(NAMES):
+    print(f"STAGE {time.time():.0f} scoring, model {i + 1} of {len(NAMES)}", flush=True)
     ftr, fva = forward(name)
     H[name] = hits(ftr[pool], fva[pool], 20)
     r[f"knn_{name}"], r[f"knn10_{name}"] = 100 * H[name].mean().item(), 100 * hits(ftr[pool], fva[pool], 10).mean().item()
@@ -93,6 +96,8 @@ for i, name in enumerate(("s", "sq", "t", "tq")):
     H[f"lin_{name}"] = ns["linear_probe"].hits.float()
     print(name, {k: round(v, 2) for k, v in r.items() if k.endswith(f"_{name}")}, flush=True)
 for x, y in (("s", "sq"), ("s", "t"), ("t", "tq"), ("sq", "tq"), ("s", "tq")):
+    if y not in NAMES:
+        continue
     d = H[x] - H[y]   # paired standard error of a difference between two forwards on the same val images
     r[f"se_{x}-{y}"] = 100 * d.std().item() / math.sqrt(n)
     r[f"se_lin_{x}-{y}"] = 100 * (H[f"lin_{x}"] - H[f"lin_{y}"]).std().item() / math.sqrt(n)

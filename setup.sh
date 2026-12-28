@@ -29,7 +29,7 @@ if ! "$PY" -c "import torch, numpy; assert torch.__version__ == '2.11.0+cu128'" 
 fi
 "$PY" -c "import torch, numpy; print('PyTorch', torch.__version__, 'installed')"
 
-echo "== 2 of 2: images and checkpoints (about 8 GB)"
+echo "== 2 of 2: images and checkpoints (about 9 GB)"
 get $HF1/data/train_y.npy bundle/data/train_y.npy d6d8bddb267de0e776fbcbfdb9c1c5d4f96f672e2cdd7c1c4dc38d5127f502b6
 get $HF1/data/validation_y.npy bundle/data/validation_y.npy c6ca6da13ca7850b3a431eb3d83dee81921417f49b95657aef0a69f7a28c781d
 get $HF1/data/validation_x80.npy bundle/data/validation_x80.npy fb82da70c3e9754d4821355bfd2a3cdb57283ba1865ac3882c740d53a4f1bf9e
@@ -47,5 +47,7 @@ get $HF1B/bitssl/dual4/dino-xnce-both/args.json bundle/init/f-ours-both/args.jso
 get $HF1B/bitssl/dual4/dino-xnce-both/log.jsonl bundle/init/f-ours-both/log.jsonl -
 get $HF1B/bitssl/dual4/dino-xnce-both/ckpt.pt bundle/init/f-ours-both/ckpt.pt baaa9acf7cf7c0fcafcc39709cdbe9d5314c0a4601085473ddadace625a385e3
 get $HF3/v3-fp-alone/ckpt_ep100.pt bundle/teacher_v3_fp.pt 5d914fbf1915fbaaa2f17c39bdb5d7df6b12dfbec6161008e4120b0dc619e5f2
+init lejepa-fp-alone $HF1B/bitssl/lejepa/fp 7d611dd3273446569b947d47d38fd3ef341cb6c890e8b3b75f8bc37cd05feb47   # the two LeJEPA runs, saved at epoch 30 of 100
+init lejepa-ternary-alone $HF1B/bitssl/lejepa/ternary 9e14e29148b14fee42ece37a10467e0af579c88accfd757ee46fa6db1237b951
 ln -sfn bundle/data data
 echo; echo "SETUP DONE. Next: bash slurm.sh gpu"
