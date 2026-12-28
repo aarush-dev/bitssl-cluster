@@ -17,11 +17,15 @@ It sets up, checks a GPU, tests, starts training on 4 GPUs and opens the dashboa
 The method: a ternary student starts from the finished full-precision weights, copies that model for 50 epochs, then learns from its own running average ("the switch").
 
 ```bash
+# everything in one go; the overfitting test waits for the training to end
+git pull && bash slurm.sh setup && bash slurm.sh start 4 dinov3-check lejepa-check && bash slurm.sh overfit && bash slurm.sh watch
+
+# or one by one
 git pull
 bash slurm.sh setup                                # adds the two saved LeJEPA checkpoints, 0.6 GB; the rest is skipped
 bash slurm.sh test                                 # job, about 20 min: real steps of every new kind, and the hours
 bash slurm.sh start 4 dinov3-check lejepa-check    # both groups
-bash slurm.sh overfit                              # AFTER the training has ended: the overfitting test, one GPU
+bash slurm.sh overfit                              # the overfitting test, one GPU; starts by itself after the training
 ```
 
 Start both groups together: some runs wait for another run's checkpoint, and the other group fills the GPUs meanwhile. `lejepa-check` alone keeps only 2 GPUs busy at first. Give `start` the same names again after a stop.

@@ -38,7 +38,7 @@ hf_setup() {  # the hf command and the login, once
 }
 uploads() {  # the jobs upload by themselves; this steps in from the login node when the GPU machine can't (no internet)
   export PY NAME
-  nohup bash -c 'while [ -n "$(squeue -h -u "$USER" -n "$NAME")" ]; do "$PY" hf_upload.py backup; sleep 60; done; "$PY" hf_upload.py all' >> runs/hf.log 2>&1 < /dev/null &
+  nohup bash -c 'while [ -n "$(squeue -h -u "$USER" -n "$NAME,bitssl-overfit")" ]; do "$PY" hf_upload.py backup; sleep 60; done; "$PY" hf_upload.py all' >> runs/hf.log 2>&1 < /dev/null &
 }
 step() { echo; echo "=== [$1 of 5] $2   ($(date +%H:%M:%S))"; }
 fail() { echo; echo "=== STOPPED at step $1. Fix it (or send the lines above), then run the same command again."; exit 1; }
@@ -85,8 +85,9 @@ case "${1:-}" in
     . ./env.sh
     bash overfit_setup.sh || exit 1
     export PY
-    SCRIPT='--wrap=cd src && exec "$PY" -u overfit.py' submit bitssl-overfit 1 "$TIME" overfit.log overfit || exit 1
-    echo "Follow it: tail -f runs/overfit.log" ;;
+    T="$(squeue -h -u "$USER" -n $NAME -o %i | paste -sd: -)"   # queued or running training: the test starts after it
+    SCRIPT='--wrap=cd src && exec "$PY" -u overfit.py' submit bitssl-overfit 1 "$TIME" overfit.log overfit ${T:+--dependency=afterany:$T} || exit 1
+    echo "${T:+It starts by itself when the training has ended. }Follow it: tail -f runs/overfit.log" ;;
   watch)  exec python3 dash.py ;;
   status) squeue -u "$USER" -n $NAME,bitssl-test,bitssl-overfit -o "%.10i %.12j %.9P %.10T %.10M %.10l %R" ;;
   list)   exec python3 dash.py --list ;;
