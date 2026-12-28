@@ -16,12 +16,13 @@ def ok(cond, msg, fix=""):
 SIZES = {"train_x80.npy": 2432428928, "train_y.npy": 253506, "validation_x80.npy": 96000128, "validation_y.npy": 10128}
 ok(all(os.path.exists(f"{ROOT}/data/{f}") and os.path.getsize(f"{ROOT}/data/{f}") == n for f, n in SIZES.items()), "training data",
    "bash slurm.sh setup")
-INIT = ("e-ours-no-contrastive", "v3-ours", "v3-fp-alone", "v3-ternary-alone", "f-ours-both", "lejepa-fp-alone", "lejepa-ternary-alone")
-ok(all(os.path.exists(f"{ROOT}/bundle/init/{j}/ckpt.pt") for j in INIT) and os.path.exists(f"{ROOT}/bundle/teacher_v3_fp.pt"), "checkpoints to continue from", "same as above")
 free = shutil.disk_usage(ROOT).free / 1e9
 GROUPS = ("dinov3-check", "lejepa-check")
 do = os.environ.get("DO", "bench")   # what this job will train; the test counts both groups
 todo = [f for f in chosen(GROUPS if do == "bench" else do.split("+")) if "finished" not in JOBS[f]]
+INIT = ("e-ours-no-contrastive", "v3-ours", "v3-fp-alone", "v3-ternary-alone", "f-ours-both", "lejepa-fp-alone", "lejepa-ternary-alone")
+lost = [j for j in INIT if j in todo and do != "bench" and not os.path.exists(f"{RUNS}/{j}/ckpt.pt") and not os.path.exists(f"{SAVED}/{j}/ckpt.pt")]
+ok(not lost and os.path.exists(f"{ROOT}/bundle/teacher_v3_fp.pt"), "checkpoints to continue from" + (f", missing: {', '.join(lost)}" if lost else ""), "bash slurm.sh setup")
 size = lambda f: 0.32 if "script" in JOBS[f] else 1.06 if "--recipe v3" in JOBS[f]["flags"] else 0.47   # GB of one checkpoint: LeJEPA, DINOv3, DINO
 need = 8 + sum(size(f) * sum(not os.path.exists(f"{RUNS}/{f}/{c}.pt") for c in ["ckpt"] + [f"ckpt_ep{s}" for s in JOBS[f]["stops"]]) for f in todo)
 ok(free > need, f"disk: {free:.0f} GB free, {need:.0f} needed: the newest checkpoint of every run, one kept at each stop, 8 spare for files being written")

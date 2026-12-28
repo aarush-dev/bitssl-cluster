@@ -17,9 +17,10 @@
 #                                     asks for your token; from then on training uploads by itself after every step
 #   bash slurm.sh pack                scores and logs in one small file
 # Extra Slurm options, e.g. an account:  SLURM_ARGS="-A myaccount" bash slurm.sh start 4
+# A second training job next to the first: NAME=bitssl2 bash slurm.sh start 2 lejepa-check   (NAME=bitssl2 also for status and stop)
 # Partition and time limit:              PART=gpu TIME=12:00:00 (the defaults)
 cd "$(dirname "$0")"
-TIME="${TIME:-12:00:00}"; PART="${PART:-gpu}"; NAME=bitssl
+TIME="${TIME:-12:00:00}"; PART="${PART:-gpu}"; NAME="${NAME:-bitssl}"
 mkdir -p runs
 submit() {  # job name, GPUs, time, log, what slurm_job.sh should do, more sbatch options
   local n=$1 g=$2 t=$3 log=$4 do=$5; shift 5
@@ -100,5 +101,5 @@ case "${1:-}" in
     [ "${2:-}" = auto ] || exec "$PY" hf_upload.py all
     uploads; echo "Uploading in the background until the training jobs end. Log: runs/hf.log" ;;
   pack)   F="results_$(date +%Y%m%d_%H%M).tar.gz"; tar -czf "$F" --exclude='*.pt' --exclude='*.part' --exclude=lock --exclude=.hf runs && ls -lh "$F" ;;
-  *) sed -n '2,20p' "$0" ;;
+  *) sed -n '2,21p' "$0" ;;
 esac

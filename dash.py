@@ -109,7 +109,7 @@ class Queue:
         if now - self.asked >= 10:
             self.asked = now
             try:
-                p = subprocess.run(["squeue", "-h", "-u", getpass.getuser(), "-n", "bitssl", "-o", "%T|%M|%R"], stdout=subprocess.PIPE,
+                p = subprocess.run(["squeue", "-h", "-u", getpass.getuser(), "-n", "bitssl,bitssl2", "-o", "%T|%M|%R"], stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, timeout=8)
                 self.jobs = [l.split("|") for l in p.stdout.decode().splitlines() if l.count("|") >= 2] if p.returncode == 0 else self.jobs
             except (OSError, subprocess.SubprocessError):   # no Slurm here, or it is slow: keep the last answer
